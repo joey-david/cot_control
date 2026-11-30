@@ -12,6 +12,24 @@ layer (L/4, L/2, 3L/4): update-subspace overlap with base (mean cos^2 of top-16 
 energy capture of the model's updates, linear CKA of states; token KL(base || model) on the probe texts; relative
 weight distance. This allows route change to be compared at matched KL / matched compression.
 """
+
+# READING GUIDE: the compression experiment (E9b). Does the METHOD used to shorten a model's
+# reasoning (reinforcement learning vs supervised fine-tuning) or the DATA (short traces)
+# decide whether its internal route survives? One run = (model, arm, seed). The docstring lists the
+# arms: sft_trunc, sft_full, sft_short, sft_rl, rl_len, rl_nolen.
+# Vocabulary: SFT = supervised fine-tuning (imitate given texts); GRPO = a reinforcement-learning
+# method that samples several answers per question, scores them (here: correct, minus a penalty
+# for length), and pushes the model toward the better-than-average ones; KL(base || model) = how far
+# the trained model's next-token distribution has drifted from the base model;
+# subspace overlap = how much two sets of principal directions coincide (1 = same, 0 = unrelated);
+# CKA = a similarity score between two sets of representations.
+# At each checkpoint we log accuracy, answer length, KL to base, and route overlap, so route change
+# can be compared at EQUAL KL or equal compression. The 'same-text' controls run the BASE model on
+# the
+# trained model's own outputs, to tell route change caused by different TEXT from change in the
+# weights.
+# Needs 1-2 GPUs. With two, the trainable fp32 model sits on cuda:0 and the frozen reference +
+# generation copy on cuda:1.
 import json
 import math
 import os
@@ -24,9 +42,11 @@ import torch
 from common import (SUFFIX, Clock, boundary_index, dump, extract_answer, jl_read, jl_write, load_gsm8k, load_hf,
                     load_math500, log, same, split_sentences)
 
+# Size of the route subspace (principal directions kept).
 K = 16
 
 
+# Build chat-formatted prompts for a list of questions.
 def prompts(tok, qs, thinking=False):
     return [tok.apply_chat_template([{"role": "user", "content": q + SUFFIX}], tokenize=False,
                                     add_generation_prompt=True, enable_thinking=thinking) for q in qs]
@@ -53,11 +73,15 @@ def generate(model, tok, ps, max_new=512, bs=128, sample=False, n=1, temp=1.0, r
     return outs
 
 
+# True if the text's boxed answer equals the true answer.
 def correct(t, a):
     return same(extract_answer("</think>" + t), a)
 
 
+# Generate answers for the test problems and report accuracy, mean/median length, and the share of
+# answers within the length budget B.
 def evaluate(model, tok, probs, ps, B, max_new=512):
+    # Sample 8 answers per question (temperature sampling).
     outs = generate(model, tok, ps, max_new=max_new)
     ok = [correct(t, p["answer"]) for (t, _), p in zip(outs, probs)]
     ln = np.array([l for _, l in outs])
@@ -65,9 +89,13 @@ def evaluate(model, tok, probs, ps, B, max_new=512):
             "frac_within_B": float(np.mean(ln <= B)), "acc_within_B": float(np.mean([o and l <= B for o, l in zip(ok, ln)]))}, outs, ok
 
 
+# Run the model over a fixed set of texts and collect sentence-end hidden states at several layers;
+# optionally also the token-level KL against a reference model (average over tokens of the sum p_ref
+# * (log p_ref - log p_model)).
 @torch.no_grad()
 def probe_pass(model, tok, items, layers, ref=None):
     """States at sentence boundaries for each layer; optional token KL(ref || model) on response tokens."""
+    # Collected states, per layer.
     S = {l: [] for l in layers}
     kl_sum, kl_n = 0.0, 0
     for p, resp in items:
@@ -88,6 +116,8 @@ def probe_pass(model, tok, items, layers, ref=None):
     return S, (kl_sum / max(kl_n, 1) if ref is not None else None)
 
 
+# The top-k principal directions of a set of updates (via SVD), after optional per-dimension
+# scaling.
 def subspace(U, k=K, dim_scale=None):
     U = np.asarray(U, np.float64)
     if dim_scale is not None:
@@ -97,10 +127,13 @@ def subspace(U, k=K, dim_scale=None):
     return vt[:k].T
 
 
+# Mean squared cosine of the principal angles between two subspaces (singular values of A^T B
+# squared): 1 = identical subspaces, about k/d for random ones.
 def overlap(A, B):
     return float(np.mean(np.linalg.svd(A.T @ B, compute_uv=False) ** 2))
 
 
+# Share of a set of updates' energy that lies inside the subspace V.
 def capture(V, U, dim_scale=None):
     U = np.asarray(U, np.float64)
     if dim_scale is not None:
@@ -109,6 +142,8 @@ def capture(V, U, dim_scale=None):
     return float(((Uc @ V) ** 2).sum() / ((Uc ** 2).sum() + 1e-12))
 
 
+# Linear CKA similarity between two sets of states. Computed from d x d products so it cannot
+# overflow.
 def cka(X, Y):
     """Linear CKA in float64 using d x d Gram products (immune to N x N float32 overflow)."""
     X = np.asarray(X, np.float64)
@@ -120,10 +155,13 @@ def cka(X, Y):
     return float(hsic / (denom + 1e-12))
 
 
+# Single-step updates (differences of consecutive states) of all traces, stacked.
 def ups(states):
     return np.concatenate([np.diff(s, axis=0) for s in states])
 
 
+# Relative distance of the trained weights from the reference: sqrt(sum of squared differences / sum
+# of squared reference weights).
 def weight_dist(model, ref):
     num = den = 0.0
     for (_, a), (_, b) in zip(model.named_parameters(), ref.named_parameters()):
@@ -133,14 +171,17 @@ def weight_dist(model, ref):
     return math.sqrt(num / den)
 
 
+# Copy weights from the training model into the generation copy.
 def sync(dst, src):
     with torch.no_grad():
         for a, b in zip(dst.parameters(), src.parameters()):
             a.copy_(b)
 
 
+# Run n SFT steps on (prompt, response) pairs, cycling through the data with a persistent cursor.
 def sft_steps(model, tok, ex, opt, bs, n_steps, state):
     """Run n_steps SFT steps on examples ex [(prompt, response)], cycling with a persistent cursor."""
+    # Switch to training mode.
     model.train()
     tok.padding_side = "right"
     for _ in range(n_steps):
@@ -155,28 +196,43 @@ def sft_steps(model, tok, ex, opt, bs, n_steps, state):
             mb = batch[a:a + mbs]
             enc = tok([p + r + tok.eos_token for p, r in mb], return_tensors="pt", padding=True,
                           add_special_tokens=False).to(model.device)
+            # Training targets = the input ids, but with prompt tokens and padding set to -100,
+            # which the loss ignores: we only train on the response.
             labels = enc["input_ids"].clone()
             for q, (p, _) in enumerate(mb):
                 labels[q, :len(tok(p, add_special_tokens=False)["input_ids"])] = -100
             labels[enc["attention_mask"] == 0] = -100
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 loss = model(**enc, labels=labels).loss
+            # Gradient accumulation: split the batch into micro-batches, weighting each so the sum
+            # equals the full-batch gradient.
             (loss * len(mb) / len(batch)).backward()
+        # Cap the gradient's length at 1.0 for stability.
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        # Update the weights (the optimizer is AdamW).
         opt.step()
         state["step"] += 1
         state["loss"] = float(loss)
     model.eval()
 
 
+# One GRPO update: sample G=8 answers for each of P=32 questions, score each, compute advantages,
+# take a gradient step.
 def grpo_step(model, gen, tok, train, B, lam, rng, opt, P=32, G=8, max_new=400, thinking=False):
+    # Random questions.
     batch = rng.sample(train, P)
     ps = prompts(tok, [p["question"] for p in batch], thinking=thinking)
+    # Make the generation copy identical to the current model.
     sync(gen, model)
     outs = generate(gen, tok, ps, max_new=max_new, bs=P, sample=True, n=G, return_ids=True)
+    # 1.0 if an answer is correct.
     acc = np.array([correct(t, batch[q // G]["answer"]) for q, (t, _, _) in enumerate(outs)], float)
     ln = np.array([l for _, l, _ in outs], float)
+    # Reward = correctness minus lam times how much the answer exceeds the length budget B
+    # (relative). lam=1 for rl_len, 0 for rl_nolen.
     R = (acc - lam * np.maximum(0.0, (ln - B) / B)).reshape(P, G)
+    # Advantage: reward standardised within each question's group, so answers are compared with
+    # their siblings.
     A = (R - R.mean(1, keepdims=True)) / (R.std(1, keepdims=True) + 1e-4)
     p_ids = [tok(p, add_special_tokens=False)["input_ids"] for p in ps]
     pad_id = tok.pad_token_id
@@ -203,6 +259,9 @@ def grpo_step(model, gen, tok, train, B, lam, rng, opt, P=32, G=8, max_new=400, 
         # Per-sequence mean log-prob removes the GRPO length-weighting bias across rollouts and microbatches.
         seq_lp = (lp * m).sum(1) / m.sum(1).clamp_min(1.0)
         adv = torch.tensor([A[q // G, q % G] for q in sl], device=model.device, dtype=torch.float32)
+        # Policy-gradient loss: raise the probability of above-average answers, lower that of below-
+        # average ones. seq_lp is the mean log-probability per token of the sequence (avoids a bias
+        # toward long answers).
         loss = -(adv * seq_lp).sum() / (P * G)
         loss.backward()
         del logits, lp
@@ -212,7 +271,10 @@ def grpo_step(model, gen, tok, train, B, lam, rng, opt, P=32, G=8, max_new=400, 
     return {"R": float(R.mean()), "len": float(ln.mean()), "acc": float(acc.mean())}
 
 
+# Run one (model, arm, seed): measure the base model, train in log-spaced chunks, and measure every
+# checkpoint.
 def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NCKPT", 6))):
+    # Time budget.
     clock = Clock(budget)
     os.makedirs(out_dir, exist_ok=True)
     out = f"{out_dir}/{arm}_s{seed}.json"
@@ -232,6 +294,7 @@ def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NC
     layers = sorted({max(1, round(f * Lm)) for f in (0.25, 0.5, 0.75)})
     thinking = bool(int(os.environ.get("E9_THINKING", "0")))
     max_new = int(os.environ.get("E9_MAX_NEW", "1536" if thinking else "512"))
+    # Test and train problems (GSM8K).
     test = load_gsm8k("test", int(os.environ.get("E9_NTEST", "300")), seed=3)
     train = load_gsm8k("train", int(os.environ.get("E9_NTRAIN", "2000")), seed=3)
     n_ood = int(os.environ.get("E9_OOD_MATH", "0"))
@@ -242,17 +305,24 @@ def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NC
     if ood:
         ro0, _, _ = evaluate(ref, tok, ood, pood, B=10 ** 9, max_new=max_new)
         r0["ood_math_acc"], r0["ood_math_len"] = ro0["acc"], ro0["mean_len"]
+    # Length budget = half the base model's median length on its correct answers.
     B = int(0.5 * np.median([l for (_, l), o in zip(outs0, ok0) if o]))
     log(f"{model_key} {arm} s{seed}: base acc {r0['acc']:.3f} len {r0['mean_len']:.0f} B={B}"
         + (f" ood_math={r0['ood_math_acc']:.3f}" if ood else "") + f" ({clock.used_min():.1f} min)")
+    # 150 base-model texts (correct, at least 3 sentences) used as the FIXED probe set at every
+    # checkpoint.
     probe = [(ptest[i], outs0[i][0]) for i in range(len(test)) if ok0[i] and len(split_sentences(outs0[i][0])) >= 3][:150]
     Sb, _ = probe_pass(ref, tok, probe, layers)
     # Per-dim RMS scaling suppresses massive-activation dims; keep both raw and scaled subspaces.
+    # Base model's updates on the probe set: the reference geometry.
     Ubs = {l: ups(Sb[l]).astype(np.float64) for l in layers}
     dscale = {l: np.sqrt((Ubs[l] ** 2).mean(0)) + 1e-6 for l in layers}
+    # Base route (scaled) and an unscaled one.
     Vb = {l: subspace(Ubs[l], dim_scale=dscale[l]) for l in layers}
     Vb_raw = {l: subspace(Ubs[l]) for l in layers}
     h = len(probe) // 2
+    # Noise floor: overlap between routes fit on two halves of the SAME base data. A trained model
+    # has to differ from base by more than this to count as a change.
     floor = {l: overlap(subspace(ups(Sb[l][:h]), dim_scale=dscale[l]),
                         subspace(ups(Sb[l][h:]), dim_scale=dscale[l])) for l in layers}
     own0 = [(ptest[i], outs0[i][0]) for i in range(len(test)) if len(split_sentences(outs0[i][0])) >= 3]
@@ -261,12 +331,16 @@ def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NC
     res = {"model": model_key, "arm": arm_name, "sft_lr": sft_lr, "seed": seed, "B": B, "layers": layers,
            "thinking": thinking, "base": r0, "floor_splithalf": floor, "n_probe": len(probe), "ckpts": []}
 
+    # Set up the arm: build the SFT dataset, or the RL loop.
     # training data / setup
     ptrain = prompts(tok, [p["question"] for p in train], thinking=thinking)
     model = load_hf(model_key, dtype="float32", device=dev_t)[1]
     if sum(p.numel() for p in model.parameters()) >= 1e9:
         model.gradient_checkpointing_enable()
         model.config.use_cache = False  # set True only when generating
+    # SFT arms differ only in their data: own full traces (sft_full), progressively front-truncated
+    # traces (sft_trunc), the shortest of 4 samples (sft_short), or the outputs RL produced (sft_rl,
+    # which tests whether the DATA alone explains RL's result).
     if arm.startswith("sft"):
         if arm in ("sft_trunc", "sft_full"):
             tr = generate(ref, tok, ptrain, max_new=max_new)
@@ -302,6 +376,8 @@ def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NC
     if split and arm.startswith("sft"):
         gen = load_hf(model_key, dtype="bfloat16", device=dev_a)[1]
 
+    # Evaluate one checkpoint: accuracy and length, route overlap per layer, CKA, KL to base, weight
+    # distance, and the same-text controls.
     def measure(t_train, extra):
         if split:
             sync(gen, model)
@@ -326,6 +402,9 @@ def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NC
         own = [(ptest[i], outs[i][0]) for i in range(len(test)) if len(split_sentences(outs[i][0])) >= 3]
         So, _ = probe_pass(model, tok, own, [layers[1]])
         Uo = ups(So[layers[1]])
+        # Same-text control: pass the trained model's own outputs through the BASE model too. If the
+        # base model, reading those texts, shows the same route change, the change comes from the
+        # text, not from altered weights.
         # Control: run base `ref` on the trained model's own outputs to separate length shift from route drift.
         So_ref, _ = probe_pass(ref, tok, own, [layers[1]])
         Uo_ref = ups(So_ref[layers[1]])
@@ -346,6 +425,7 @@ def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NC
             f"own {r['own_overlap_mid']:.3f} ({clock.used_min():.1f} min)")
         return outs
 
+    # Measure the base model once (checkpoint at training time 0).
     tm = clock.used_min()
     measure(0.0, {})
     cost = clock.used_min() - tm
@@ -389,11 +469,14 @@ def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NC
         dump(res, out)
         return
     sft_total_steps = max(n_ckpt, int(round(sft_epochs * len(data) / 16))) if arm.startswith("sft") else None
+    # Checkpoint times, log-spaced from 1% to 100% of training, so early compression is sampled
+    # densely.
     fracs = np.geomspace(0.01, 1.0, n_ckpt)
     log(f"ckpt cost {cost:.1f} min, training {train_min:.1f} min in {n_ckpt} log-spaced chunks"
         + (f", sft_steps={sft_total_steps}" if sft_total_steps else ""))
     t_tr = 0.0
     prev_f = 0.0
+    # Train until the next checkpoint, then measure.
     for c, f_end in enumerate(fracs):
         t0 = clock.used_min()
         chunk_min = train_min * (f_end - prev_f)
@@ -426,6 +509,7 @@ def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NC
         prev_f = f_end
         t_tr += clock.used_min() - t0
         measure(t_tr, extra)
+    # Save the RL model's training outputs so the sft_rl arm can imitate them.
     if arm == "rl_len":
         if split:
             sync(gen, model)
@@ -439,5 +523,6 @@ def main(out_dir, model_key, arm, seed, budget, n_ckpt=int(os.environ.get("E9_NC
     dump(res, out)
 
 
+# Arguments: output dir, model key, arm, seed, time budget (minutes).
 if __name__ == "__main__":
     main(sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5]))

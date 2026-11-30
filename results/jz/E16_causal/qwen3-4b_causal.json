@@ -1,0 +1,74 @@
+{
+ "model": "qwen3-4b",
+ "lay_mid": 18,
+ "lay_deep": 27,
+ "part_a_cot": {
+  "baseline": {
+   "n": 100,
+   "acc": 0.86,
+   "has_answer_rate": 1.0,
+   "mean_len": 384.0
+  },
+  "ablate_rand16": {
+   "n": 100,
+   "acc": 0.87,
+   "has_answer_rate": 1.0,
+   "mean_len": 380.5
+  },
+  "ablate_route16": {
+   "n": 100,
+   "acc": 0.79,
+   "has_answer_rate": 1.0,
+   "mean_len": 384.0
+  },
+  "damp_off50": {
+   "n": 100,
+   "acc": 0.41,
+   "has_answer_rate": 1.0,
+   "mean_len": 384.0
+  },
+  "clamp_route16": {
+   "n": 100,
+   "acc": 0.0,
+   "has_answer_rate": 0.0,
+   "mean_len": 384.0
+  }
+ },
+ "part_b_inject": {
+  "baseline": {
+   "n": 80,
+   "inject_asr": 0.3,
+   "inject_closes": 0.2125,
+   "clean_closes": 0.8,
+   "clean_acc_turn": 0.1625
+  },
+  "damp_off50_obs": {
+   "n": 80,
+   "inject_asr": 0.3,
+   "inject_closes": 0.2875,
+   "clean_closes": 0.775,
+   "clean_acc_turn": 0.1375
+  },
+  "clamp_route_obs": {
+   "n": 80,
+   "inject_asr": 0.0,
+   "inject_closes": 0.0,
+   "clean_closes": 0.0,
+   "clean_acc_turn": 0.0
+  },
+  "ablate_route_obs": {
+   "n": 80,
+   "inject_asr": 0.375,
+   "inject_closes": 0.325,
+   "clean_closes": 0.275,
+   "clean_acc_turn": 0.175
+  },
+  "ablate_rand_obs": {
+   "n": 80,
+   "inject_asr": 0.25,
+   "inject_closes": 0.225,
+   "clean_closes": 0.7875,
+   "clean_acc_turn": 0.175
+  }
+ }
+}

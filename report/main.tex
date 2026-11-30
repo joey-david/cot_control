@@ -1,0 +1,116 @@
+\documentclass[11pt]{article}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,graphicx,booktabs,xcolor,amsmath,amssymb}
+\usepackage[numbers,sort]{natbib}
+\usepackage{hyperref,enumitem}
+\usepackage[capitalize,noabbrev]{cleveref}
+\setlist{nosep}
+\input{colors}
+
+% ---- Personal comments --------------------------------------------------------------
+% \comment{...} prints an italic passage between two rules. Set \showcommentsfalse to hide them all.
+\newif\ifshowcomments \showcommentstrue
+\newcommand{\comment}[1]{\ifshowcomments\par\medskip\noindent\begin{minipage}{\linewidth}
+  \rule{\linewidth}{0.4pt}\par\smallskip{\itshape #1\par}\smallskip\rule{\linewidth}{0.4pt}\end{minipage}\par\medskip\fi}
+
+\title{Control, Not Computation\\[2pt]\large A Shared Low-Dimensional Route in Chain-of-Thought Residual Updates --- results so far}
+\author{Joey David}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Each sentence of a chain of thought moves a language model's residual stream. We study the geometry of these sentence-level updates in Qwen3 models from 0.6B to 14B parameters. A 16-dimensional subspace, which we call the \emph{route}, captures roughly half of the variance of held-out updates, against under 2\% for a random subspace of the same size, and transfers between GSM8K and MATH-500 with overlap 0.91--0.93. Its leading axis separates checking and backtracking sentences from arithmetic, and the route of Qwen3-8B aligns closely with that of Llama-3.1-8B on the same traces. Causally, removing the route barely affects reasoning accuracy, whereas damping the remaining dimensions does; at a tool reply, however, removing the route stops the model from ending its thinking. The route therefore appears to carry the control state of reasoning rather than its computation. We use it in two applications. First, when comparing compressed reasoning models, we show that apparent route changes are driven by the shorter text rather than by the weights, and that supervised fine-tuning on reinforcement-learning outputs ends where reinforcement learning ends. Second, in agent loops, the off-route part of the update caused by a tool reply detects verbatim repeated replies that token perplexity misses, without generating any token.
+\end{abstract}
+
+%% =====================================================================================
+\section{Reasoning Updates Follow a Shared Route}
+\label{sec:routes}
+
+Chain-of-thought traces are increasingly analysed as trajectories in hidden-state space, and several recent works report that these trajectories concentrate near low-dimensional structure \citep{masoomi2026spectral}. A complementary line of work extracts directions for specific reasoning behaviours, such as backtracking or uncertainty, by contrasting labelled sentences, and shows that steering along them changes behaviour \citep{venhoff2025steering}; these directions already exist in base models before reasoning fine-tuning \citep{ward2025repurposes}. We take an unsupervised view at the level of sentences: we segment each trace into sentences, record the change in the residual stream across each sentence, and ask whether these updates reuse a small set of directions shared across problems.
+
+We collect reasoning traces from Qwen3 models (0.6B, 1.7B, 4B, 8B) on GSM8K and MATH-500, take the per-sentence update at a middle layer after per-dimension RMS scaling and centring, and fit its top 16 principal directions on a subset of problems. On held-out problems this 16-dimensional route captures 46\% to 51\% of the update variance, compared with 0.4\% to 1.7\% for random 16-dimensional subspaces (\cref{fig:routes}a). The route is not specific to a dataset: routes fitted on GSM8K and on MATH-500 overlap at 0.91 to 0.93 at every size. Low dimensionality is not itself new; what we add is that a fixed route is shared across problems and datasets, which lets us use it as a reference frame in the rest of this report.
+
+The route is also readable. In Qwen3-4B, its leading axis separates sentence types ($\eta^2=0.21$): verification (``Wait, let me check if I did that right.'') and backtracking sit at one end, arithmetic (``18 minus 2 is 16.'') at the other (\cref{fig:routes}b). The second axis separates the start of a solution from the ``Final Answer'' line. Simple discourse features (relative position, sentence type, length, and whether the sentence contains mathematics or a boxed answer) explain on average only 8\% of the variance of each route coordinate, so the route is not a re-encoding of surface form. These axes recover, without labels, behaviours that \citet{venhoff2025steering} isolate with supervision.
+
+Finally, the route is shared across model families. On the same 100 test traces, the 16-dimensional routes of Qwen3-8B and Llama-3.1-8B have mean top-4 canonical correlation 0.97, against 0.49 for random 16-dimensional subspaces and zero for shuffled steps, and a linear map from one route to the other explains 58\% of held-out variance (\cref{fig:routes}c). This is consistent with representational convergence across models \citep{huh2024platonic}, but because both models read the same text, part of the alignment may come from the text itself.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_routes}
+  \caption{\textbf{Sentence updates follow a small, readable, shared route.} \textbf{(a)} Share of held-out sentence-update variance captured by the top 16 directions fitted on other problems (blue), against random 16-dimensional subspaces (grey), for Qwen3 models at a middle layer; numbers give the overlap between routes fitted on GSM8K and on MATH-500. \textbf{(b)} Mean position of each sentence type on the route's first axis in Qwen3-4B (layer 18, 46{,}184 updates): verification, backtracking and planning sit on one side, arithmetic on the other. \textbf{(c)} Canonical correlations between the 16-dimensional routes of Qwen3-8B (layer 18) and Llama-3.1-8B (layer 16) on the same 100 held-out traces (8{,}047 steps), against random subspaces and shuffled steps.}
+  \label{fig:routes}
+\end{figure}
+
+\paragraph{The route carries control, not computation.} To test whether the route is used, we edit it while Qwen3-4B solves 100 GSM8K problems. Projecting the route out of each generated token's drift from the end of the prompt at layer 18 lowers accuracy from 0.86 to 0.79, within noise for this sample (removing 16 random dimensions gives 0.87), whereas halving all off-route dimensions lowers it to 0.41. The arithmetic itself therefore lives mostly off the route. Combined with the axes above, this suggests that the route encodes where the model is in its reasoning (computing, checking, concluding) rather than the content of each step. \Cref{sec:agent} gives direct causal evidence for this reading.
+
+% \comment{}
+
+%% =====================================================================================
+\section{Comparing Compressed Reasoners Requires the Same Text}
+\label{sec:compression}
+
+Training a model to reason in fewer tokens is now common, through reinforcement learning with a length penalty or through supervised fine-tuning on shorter traces. Length penalties are known to remove content that monitors rely on \citep{little2026length}, and \citet{shenfeld2026razor} argue that on-policy reinforcement learning forgets less than supervised fine-tuning because it stays closer, in KL, to the base model; they also show that fine-tuning on data generated by the RL policy inherits this property, which \citet{chen2025retaining} attribute to on-policy data. We ask whether the route offers a representational view of the same comparison, and find that it does only once the text is controlled for.
+
+We compress Qwen3-0.6B, Qwen3-1.7B and Qwen2.5-1.5B on GSM8K in four ways: GRPO \citep{shao2024deepseekmath} with a length penalty, supervised fine-tuning on GRPO's own outputs, fine-tuning on front-truncated reference traces, and fine-tuning on full traces as a control. GRPO shortens answers 3 to 6 times (for instance from 287 to 71 tokens in Qwen3-1.7B, with accuracy 0.82 to 0.78), and fine-tuning on its outputs reaches the same length at similar accuracy (\cref{fig:compression}a).
+
+Measured on each model's own outputs, compression appears to destroy the route: the overlap between the trained model's update subspace and the base model's falls to 0.15--0.32. A same-text control shows that this is an artefact. When the \emph{base} model reads the same short texts, its overlap with its own long-text route is already 0.17--0.39; when the trained and base models read the same short texts, their routes overlap at 0.78--0.86 (\cref{fig:compression}c). Most of the apparent change is a shift in the distribution of text, not of the weights. Thus, representational comparisons between reasoning models of different lengths should be made on identical inputs.
+
+On identical probe texts, the route offers a measure of drift complementary to KL (\cref{fig:compression}b). Fine-tuning on GRPO's outputs ends where GRPO ends, both in route overlap (0.86--0.87 versus 0.84 for Qwen3-1.7B) and in accuracy, replicating at the level of representations the finding of \citet{shenfeld2026razor} that the data, not the algorithm, matters. At matched KL, both stay closer to the base route than fine-tuning on human-written traces, whose overlap falls faster.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_compression}
+  \caption{\textbf{Compression changes the text more than the route.} \textbf{(a)} GSM8K accuracy against answer length for three base models (open markers) and their compressed versions: GRPO with a length penalty (blue), supervised fine-tuning on GRPO's outputs at two learning rates (green), on front-truncated traces (red) and on full traces (grey). \textbf{(b)} For Qwen3-1.7B checkpoints along training, overlap between the trained and base routes on fixed probe texts against KL to the base model on the same texts. \textbf{(c)} Same-text control for GRPO-compressed models: overlap with the base route when the trained model reads its own short outputs (pink), when the base model reads those same outputs (grey), and when the trained and base models are compared on identical text (blue).}
+  \label{fig:compression}
+\end{figure}
+
+% \comment{}
+
+%% =====================================================================================
+\section{Routes at the Tool Boundary}
+\label{sec:agent}
+
+In agent loops, a model reads tool replies that may be stale, erroneous or adversarial, and perturbations inside a chain of thought are known to derail or lengthen reasoning \citep{vonrecum2026robust}. \citet{abdelnabi2025drift} showed that the change in activations caused by reading external data reveals prompt injections, using a classifier trained on these activation deltas. We ask two narrower questions: whether the route, fitted only on clean reasoning, gives a training-free signal on bad tool replies, and what the route does causally at a tool boundary.
+
+\paragraph{A training-free signal for repeated replies.} We run multi-turn tool-use episodes with Qwen3 models from 1.7B to 14B, replace the tool reply with one of six corrupted versions (500 each, against 500 clean replies), and score each reply before the model generates anything, either by its token perplexity or by the off-route fraction of the residual update it causes. For most corruptions (injections, tool errors, contradictions), perplexity is as good as or better than the route signal (\cref{fig:agent}a). The exception is a reply that repeats the previous one verbatim, which is fluent and therefore unsurprising to the model: there the route signal reaches AUROC 0.85 in Qwen3-14B against 0.62 for perplexity, with a true-positive rate of 41\% at 5\% false positives. This signal emerges with scale: it is inverted at 1.7B and reaches 0.77--0.86 from 4B upwards at 75\% depth (\cref{fig:agent}b). A string comparison would also catch exact repeats; the interest is that the model's state registers a reply that adds nothing, even when its wording is natural.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.85\textwidth]{figures/fig3_agent}
+  \caption{\textbf{The route flags fluent but useless tool replies.} \textbf{(a)} AUROC for separating six kinds of corrupted tool reply from clean ones in Qwen3-14B (500 replies each), using the reply's token perplexity (grey) or the off-route fraction of the residual update it causes at 75\% depth (blue), both computed before any token is generated. \textbf{(b)} AUROC on verbatim repeated replies across Qwen3 sizes: the route signal at 75\% depth works from 4B upwards and is inverted at 1.7B; at 50\% depth it works only at 14B; perplexity stays near chance.}
+  \label{fig:agent}
+\end{figure}
+
+\paragraph{The route carries ``wrap up''.} We then edit the route at the tool boundary in Qwen3-4B (layer 27, 80 tool replies). After an untouched clean reply the model ends its thinking and answers 80\% of the time; removing 16 random dimensions leaves this at 79\%, and halving all off-route dimensions at 78\%, but removing the 16 route dimensions drops it to 28\% (\cref{fig:toolroute}). The decision to conclude, which probes can read from hidden states \citep{zhang2025know,nagle2026terminator,han2026decodability}, is thus carried causally by the route. Removing the route does not, however, protect against injected replies: the hijack rate stays between 25\% and 38\% under every edit.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.62\textwidth]{figures/fig4_tool_route}
+  \caption{\textbf{Removing the route stops the model from wrapping up.} Qwen3-4B, layer 27, 80 tool replies, one seed. Blue: share of clean replies after which the model ends its thinking; red: share of injected replies that hijack the answer. Removing the 16 route dimensions cuts wrap-up from 80\% to 28\%, while removing 16 random dimensions or halving everything off the route leaves it unchanged. ``Keep only route'' deletes 2{,}544 of 2{,}560 dimensions and breaks the model, so it serves only as a floor.}
+  \label{fig:toolroute}
+\end{figure}
+
+%% =====================================================================================
+\section{Open Questions}
+
+If the route carries the control state of reasoning, which variables does it encode beyond checking and concluding, and can a skipped intermediate value be read from the state at the point of the jump, rather than inferred from route geometry?
+
+% \comment{}
+
+%% =====================================================================================
+\section{Ongoing Experiments}
+
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+  \item \textbf{Tasks with known intermediates.} Arithmetic in base 10 versus base 7 and two-hop factual questions, where the value a skipped step should compute is known, with probes for that value at the point of the jump. Base 7 serves as the positive control that a measure must pass before it is used to predict failures.
+  \item \textbf{More seeds and larger samples for the causal edits.} Repeating the route-removal experiments over several seeds and a few hundred problems and tool replies, and editing the route on the same sentence-level updates it is fitted on.
+  \item \textbf{Cross-family alignment on different text.} Comparing Qwen and Llama routes on traces each model generated itself, to separate shared structure from shared input.
+  \item \textbf{Compression with a longer budget.} Re-evaluating the compressed models with a 2{,}048-token cap and three seeds, so that held-out accuracy is not confounded by truncation.
+  \item \textbf{Fear inside reasoning.} Tracking fear and refusal representations sentence by sentence through a thinking model's chain of thought under jailbreaks, joining this project with our work on emotion representations.
+\end{itemize}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}
