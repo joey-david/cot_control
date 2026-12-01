@@ -6,7 +6,7 @@
 \usepackage{hyperref}
 \usepackage{xcolor}
 
-\title{Can sentence-level changes in hidden states predict reasoning failure?}
+\title{Can sentence-level changes in hidden states predict reasoning failure?\\[4pt]\normalsize\href{https://github.com/joey-david/cot_control}{\texttt{github.com/joey-david/cot\_control}}}
 
 \newcommand{\arr}{\ensuremath{\rightarrow}}
 \definecolor{hypnavy}{HTML}{1B2A6B}
@@ -132,7 +132,6 @@ Though the og paper~\citep{yuehhan2026struggle} (cited above, but just recite he
 
 \citet{vandeventer2026firsttokens} offer an explanation: the first few tokens after \texttt{<think>} witness an entropy collapse, and prefilling them/masking high-likelihood options for them significantly improve down-the-road controlability.
 
-% === [ADD 1] ===
 \Question{Is CoT controllability domain-general? I.e. does style control,
 concept suppression, strategy switching etc. rely on a common control
 mechanism $\mathcal{M}_{\mathrm{ctrl}}$?}
@@ -140,22 +139,18 @@ mechanism $\mathcal{M}_{\mathrm{ctrl}}$?}
 \Hypothesis{The failure of instructions to cross \texttt{<think>}
 is due to a common gating mechanism. Can we isolate it by intersecting
 the circuits involved in different control tasks?}
-% === [/ADD 1] ===
 
-% === [ADD 2] ===
 \Experiment{Same constraint in (a) user prompt, (b) prefilled CoT
 \citep{dolev2026tell}, (c) final answer. Repeat for style, concept
 suppression and strategy switching. Patch (b) into (a) at the
 \texttt{<think>} boundary and mid-CoT. Overlap of causal heads/subspaces
 across tasks? Compare with PC1 of Section~1 (checking/backtracking
 vs. arithmetic).}
-% === [/ADD 2] ===
 
 The fact that prefilling/forcing unlikely tokens recovers (temporarily), and that the longer the CoT/the harder the problem, the less self-control there is, seems to confirm that RLVR fundamentally biases generations away from self-control, maybe in a low-dimensional channel highly optimized for reasoning? LLMs probably lose many other emergent capabilites, learned implicitly from diverse pretraining datasets.
 
 \Hypothesis{Prefilling, or Making it model take paths and generations it wouldn't likely take or enter even routes and trajectories it wouldn't normally take under RL VR, i.e. low probability paths kind of forces it to fall back onto the pre-training distribution, which is muted and diminished by RLVR, which explains why it would recover some of its emerging capabilities.}
 
-% === [ADD 3] ===
 \Hypothesis{RLVR affects different forms of metacognition differently:
 \begin{itemize}
     \item Stereotyped reflection/backtracking $\uparrow$
@@ -163,9 +158,7 @@ The fact that prefilling/forcing unlikely tokens recovers (temporarily), and tha
     \item Online monitoring $\rightarrow$ control weakened
     (competes with object-level reasoning?)
 \end{itemize}}
-% === [/ADD 3] ===
 
-% === [ADD 4] ===
 \Hypothesis{Monitoring without control can actually be harmful
 (cf. ironic process theory \citep{wegner1994ironic}).
 Monitoring a forbidden concept/error keeps its representation active
@@ -173,15 +166,12 @@ $\rightarrow$ meta-discussion, concept leakage, overthinking.}
 
 \Question{Does increasing monitoring without restoring control
 actually worsen reasoning?}
-% === [/ADD 4] ===
 
-% === [ADD 5] ===
 \Experiment{Steer $\mathcal{M}_{\mathrm{mon}}$,
 $\mathcal{M}_{\mathrm{ctrl}}$, both, or norm-matched random directions.
 Measure concept leakage, suppression/accuracy trade-off and
 overthinking across difficulty levels (MATH-500/GPQA).
 Is PC1 from Section~1 stereotyped backtracking or actual control?}
-% === [/ADD 5] ===
 
 Possible explanations:
 \begin{enumerate}
@@ -200,7 +190,6 @@ Persona / self-direction steering: Extract the ``enactive assistant'' or self-re
 
 \textbf{Need to solidly define meta-awareness: not just ability to reflect on self, but intuitive/latent conscience/representation of one's own process + ideally, ability to modify it (ties back to controllability)}
 
-% === [ADD 6] ===
 Following \citet{li2025metacognitive,lindsey2025introspection},
 we could define general metacognition mechanistically as two things:
 \begin{enumerate}
@@ -214,13 +203,11 @@ we could define general metacognition mechanistically as two things:
 
 \arr{} General metacognition iff these mechanisms are shared across
 unrelated tasks?
-% === [/ADD 6] ===
 
 Models possess privileged information about their own behavioural policies, including hypothetical behaviour~\citep{binder2025inward}.
 Models can articulate behavioural tendencies acquired through fine-tuning without having been explicitly taught descriptions of those tendencies~\citep{betley2025tell}.
 Models sometimes detect injected activation concepts, distinguish their own intended outputs from artificial prefills, and intentionally modulate internal representations~\citep{lindsey2025introspection}.
 
-% === [ADD 7] ===
 \Hypothesis{RLVR doesn't necessarily destroy self-recognition
 inside CoT, but rather the ability to act on it
 ($\mathcal{M}_{\mathrm{mon}}$ intact,
@@ -228,22 +215,17 @@ $\mathcal{M}_{\mathrm{ctrl}}$ diminished).}
 
 \Question{How much of this is due to the weights vs. the generated
 text? (cf. Section~2)}
-% === [/ADD 7] ===
 
-% === [ADD 8] ===
 \Experiment{Neurofeedback \citep{li2025metacognitive},
 prefill/concept detection \citep{lindsey2025introspection,asvin2026enaction}
 inside vs. outside \texttt{<think>}, across RLVR checkpoints.
 Measure effective dimensionality of monitoring/control.
 Repeat with fixed traces across checkpoints (Section~2)
 $\rightarrow$ weight-level suppression or text-induced lock-in?}
-% === [/ADD 8] ===
 
-% === [ADD 9] ===
 \Experiment{Probe mid-CoT activations for (i) internal semantic axes,
 (ii) prefill detection, (iii) branch viability (MC rollouts).
 Shared monitoring subspace across all three?}
-% === [/ADD 9] ===
 
 \Hypothesis{this is most of all a consequence of high-dimensional representations of data prediction. The same weight-signal which teaches the model to act a certain way ``leaks'' into generations and self-perception of the model that asks it to predict how it outputs, as the model represents it to act along it.}
 
@@ -262,32 +244,25 @@ However, reflection is not necessarily awareness of generation as a process.
 
 \arr{} but again, not really meta-awareness, reflection. However $\Rightarrow$ \Hypothesis{meta-awareness is built during pre-training (esp via representations) and leveraged+elicited during post-training (esp SFT, which RLVR could break down)} this is supported by \citet{asvin2026enaction}.
 
-% === [ADD 10] ===
 \Question{Is the loss of metacognition under RLVR necessary for
 reasoning performance, or just a byproduct of distribution sharpening?
 Can we induce more general metacognition than exists after SFT?}
 
 \Hypothesis{If metacognition is domain-general, training/steering it
 on one task should improve it on other, unrelated tasks.}
-% === [/ADD 10] ===
 
-% === [ADD 11] ===
 \Experiment{Extract control directions/circuits on simple
 non-reasoning tasks (style, neurofeedback). Steer along them inside
 \texttt{<think>} on unseen tasks: concept suppression,
 strategy switching, early exit from bad reasoning branches.
 Zero-shot transfer?}
-% === [/ADD 11] ===
 
-% === [ADD 12] ===
 \Experiment{RLVR vs. RLVR + preservation penalty on
 $\mathcal{M}_{\mathrm{ctrl}}$ only (Qwen3-1.7B/4B).
 Sweep $\lambda$ $\rightarrow$ Pareto frontier between reasoning
 (pass@1/k, token efficiency) and metacognition.
 Can we retain both?}
-% === [/ADD 12] ===
 
-% === [ADD 13] ===
 \Experiment{RLVR with auxiliary metacognitive rewards:
 (i) intentionally modifying one's own internal representations
 (random semantic axes, cf. \citet{li2025metacognitive}),
@@ -299,7 +274,6 @@ unseen reasoning tasks etc.}
 
 \arr{} Can we train the general ability to monitor/modify one's
 own computation, rather than specific metacognitive behaviours?
-% === [/ADD 13] ===
 
 %% ============================================================
 \section{Open questions and next experiments}
