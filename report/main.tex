@@ -1,116 +1,338 @@
 \documentclass[11pt]{article}
 \usepackage[margin=2.3cm]{geometry}
 \usepackage[T1]{fontenc}
-\usepackage{lmodern,microtype,graphicx,booktabs,xcolor,amsmath,amssymb}
+\usepackage{lmodern,microtype,graphicx,amsmath,amssymb}
 \usepackage[numbers,sort]{natbib}
-\usepackage{hyperref,enumitem}
-\usepackage[capitalize,noabbrev]{cleveref}
-\setlist{nosep}
-\input{colors}
+\usepackage{hyperref}
+\usepackage{xcolor}
 
-% ---- Personal comments --------------------------------------------------------------
-% \comment{...} prints an italic passage between two rules. Set \showcommentsfalse to hide them all.
-\newif\ifshowcomments \showcommentstrue
-\newcommand{\comment}[1]{\ifshowcomments\par\medskip\noindent\begin{minipage}{\linewidth}
-  \rule{\linewidth}{0.4pt}\par\smallskip{\itshape #1\par}\smallskip\rule{\linewidth}{0.4pt}\end{minipage}\par\medskip\fi}
+\title{Can sentence-level changes in hidden states predict reasoning failure?}
 
-\title{Control, Not Computation\\[2pt]\large A Shared Low-Dimensional Route in Chain-of-Thought Residual Updates --- results so far}
-\author{Joey David}
-\date{\today}
+\newcommand{\arr}{\ensuremath{\rightarrow}}
+\definecolor{hypnavy}{HTML}{1B2A6B}
+\newcommand{\Hypothesis}[1]{\textbf{Hypothesis:} {\color{hypnavy}\bfseries\itshape #1}}
+\definecolor{expred}{HTML}{8B1A1A}
+\newcommand{\Experiment}[1]{\par\textbf{Experiment:} {\color{expred}\ttfamily\hyphenchar\font=`\-\fontdimen3\font=0.25em\fontdimen4\font=0.15em\frenchspacing #1}}
+\definecolor{qgreen}{HTML}{1E6B35}
+\newcommand{\Question}[1]{\textbf{Question:} {\color{qgreen}\sffamily #1}}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Each sentence of a chain of thought moves a language model's residual stream. We study the geometry of these sentence-level updates in Qwen3 models from 0.6B to 14B parameters. A 16-dimensional subspace, which we call the \emph{route}, captures roughly half of the variance of held-out updates, against under 2\% for a random subspace of the same size, and transfers between GSM8K and MATH-500 with overlap 0.91--0.93. Its leading axis separates checking and backtracking sentences from arithmetic, and the route of Qwen3-8B aligns closely with that of Llama-3.1-8B on the same traces. Causally, removing the route barely affects reasoning accuracy, whereas damping the remaining dimensions does; at a tool reply, however, removing the route stops the model from ending its thinking. The route therefore appears to carry the control state of reasoning rather than its computation. We use it in two applications. First, when comparing compressed reasoning models, we show that apparent route changes are driven by the shorter text rather than by the weights, and that supervised fine-tuning on reinforcement-learning outputs ends where reinforcement learning ends. Second, in agent loops, the off-route part of the update caused by a tool reply detects verbatim repeated replies that token perplexity misses, without generating any token.
+\arr{} Sentence-level residual stream updates are highly concentrated
+in a low-dimensional subspace (16 directions explain $\sim$50\% of
+variance across four Qwen3 sizes).
+
+\arr{} Token surprisal predicts failure when skipping reasoning steps within that route.
+
+\arr{} Furthermore, changes in this subspace after RL-based compression are largely attributable to changes in the generated text rather than the weights.
+
 \end{abstract}
 
-%% =====================================================================================
-\section{Reasoning Updates Follow a Shared Route}
-\label{sec:routes}
 
-Chain-of-thought traces are increasingly analysed as trajectories in hidden-state space, and several recent works report that these trajectories concentrate near low-dimensional structure \citep{masoomi2026spectral}. A complementary line of work extracts directions for specific reasoning behaviours, such as backtracking or uncertainty, by contrasting labelled sentences, and shows that steering along them changes behaviour \citep{venhoff2025steering}; these directions already exist in base models before reasoning fine-tuning \citep{ward2025repurposes}. We take an unsupervised view at the level of sentences: we segment each trace into sentences, record the change in the residual stream across each sentence, and ask whether these updates reuse a small set of directions shared across problems.
+%% ============================================================
+\section{Geometry of sentence-level updates}
 
-We collect reasoning traces from Qwen3 models (0.6B, 1.7B, 4B, 8B) on GSM8K and MATH-500, take the per-sentence update at a middle layer after per-dimension RMS scaling and centring, and fit its top 16 principal directions on a subset of problems. On held-out problems this 16-dimensional route captures 46\% to 51\% of the update variance, compared with 0.4\% to 1.7\% for random 16-dimensional subspaces (\cref{fig:routes}a). The route is not specific to a dataset: routes fitted on GSM8K and on MATH-500 overlap at 0.91 to 0.93 at every size. Low dimensionality is not itself new; what we add is that a fixed route is shared across problems and datasets, which lets us use it as a reference frame in the rest of this report.
+On GSM8K and MATH-500, we split reasoning traces into sentences and
+extract residual stream updates at a middle layer:
+\[
+    \Delta h_i = h_{t_i^{\mathrm{end}}}
+                 - h_{t_i^{\mathrm{start}}}.
+\]
 
-The route is also readable. In Qwen3-4B, its leading axis separates sentence types ($\eta^2=0.21$): verification (``Wait, let me check if I did that right.'') and backtracking sit at one end, arithmetic (``18 minus 2 is 16.'') at the other (\cref{fig:routes}b). The second axis separates the start of a solution from the ``Final Answer'' line. Simple discourse features (relative position, sentence type, length, and whether the sentence contains mathematics or a boxed answer) explain on average only 8\% of the variance of each route coordinate, so the route is not a re-encoding of surface form. These axes recover, without labels, behaviours that \citet{venhoff2025steering} isolate with supervision.
+\arr{} Coordinate-wise RMS normalization, centering, PCA on a subset
+of problems. We call the resulting top-16 subspace the \emph{route}.
 
-Finally, the route is shared across model families. On the same 100 test traces, the 16-dimensional routes of Qwen3-8B and Llama-3.1-8B have mean top-4 canonical correlation 0.97, against 0.49 for random 16-dimensional subspaces and zero for shuffled steps, and a linear map from one route to the other explains 58\% of held-out variance (\cref{fig:routes}c). This is consistent with representational convergence across models \citep{huh2024platonic}, but because both models read the same text, part of the alignment may come from the text itself.
+Across Qwen3-0.6B, 1.7B, 4B and 8B, the route captures 46--51\%
+of held-out variance (vs. 0.4--1.7\% for random subspaces).
 
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=\textwidth]{figures/fig1_routes}
-  \caption{\textbf{Sentence updates follow a small, readable, shared route.} \textbf{(a)} Share of held-out sentence-update variance captured by the top 16 directions fitted on other problems (blue), against random 16-dimensional subspaces (grey), for Qwen3 models at a middle layer; numbers give the overlap between routes fitted on GSM8K and on MATH-500. \textbf{(b)} Mean position of each sentence type on the route's first axis in Qwen3-4B (layer 18, 46{,}184 updates): verification, backtracking and planning sit on one side, arithmetic on the other. \textbf{(c)} Canonical correlations between the 16-dimensional routes of Qwen3-8B (layer 18) and Llama-3.1-8B (layer 16) on the same 100 held-out traces (8{,}047 steps), against random subspaces and shuffled steps.}
-  \label{fig:routes}
+\arr{} Some semantic structure: \textbf{in Qwen3-4B, checking/backtracking and arithmetic sentences lie at opposite ends of PC1.}
+
+\begin{figure}[!ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig1_routes.pdf}
+    \caption{\textbf{Sentence-level geometry.}
+    (a) Explained variance and cross-dataset overlap.
+    (b) Semantic separation along PC1.
+    (c) Correlated Qwen/Llama updates on identical traces.}
+    \label{fig:routes}
 \end{figure}
 
-\paragraph{The route carries control, not computation.} To test whether the route is used, we edit it while Qwen3-4B solves 100 GSM8K problems. Projecting the route out of each generated token's drift from the end of the prompt at layer 18 lowers accuracy from 0.86 to 0.79, within noise for this sample (removing 16 random dimensions gives 0.87), whereas halving all off-route dimensions lowers it to 0.41. The arithmetic itself therefore lives mostly off the route. Combined with the axes above, this suggests that the route encodes where the model is in its reasoning (computing, checking, concluding) rather than the content of each step. \Cref{sec:agent} gives direct causal evidence for this reading.
 
-% \comment{}
+%% ============================================================
+\section{Route geometry: weights vs. text}
 
-%% =====================================================================================
-\section{Comparing Compressed Reasoners Requires the Same Text}
-\label{sec:compression}
+RL with a length penalty on GSM8K
+(Qwen3-0.6B/1.7B, Qwen2.5-1.5B).
+For Qwen3-1.7B:
+\[
+    \text{Length: }287\rightarrow71\text{ tokens},\qquad
+    \text{Acc.: }82\%\rightarrow78\%.
+\]
 
-Training a model to reason in fewer tokens is now common, through reinforcement learning with a length penalty or through supervised fine-tuning on shorter traces. Length penalties are known to remove content that monitors rely on \citep{little2026length}, and \citet{shenfeld2026razor} argue that on-policy reinforcement learning forgets less than supervised fine-tuning because it stays closer, in KL, to the base model; they also show that fine-tuning on data generated by the RL policy inherits this property, which \citet{chen2025retaining} attribute to on-policy data. We ask whether the route offers a representational view of the same comparison, and find that it does only once the text is controlled for.
+How much of the change in geometry is due to the weights
+vs. the sentences on which we measure it?
 
-We compress Qwen3-0.6B, Qwen3-1.7B and Qwen2.5-1.5B on GSM8K in four ways: GRPO \citep{shao2024deepseekmath} with a length penalty, supervised fine-tuning on GRPO's own outputs, fine-tuning on front-truncated reference traces, and fine-tuning on full traces as a control. GRPO shortens answers 3 to 6 times (for instance from 287 to 71 tokens in Qwen3-1.7B, with accuracy 0.82 to 0.78), and fine-tuning on its outputs reaches the same length at similar accuracy (\cref{fig:compression}a).
+Let $R(\theta,T)$ denote the route of model $\theta$
+reading traces $T$, with $b$ and $c$ denoting base and
+compressed respectively.
 
-Measured on each model's own outputs, compression appears to destroy the route: the overlap between the trained model's update subspace and the base model's falls to 0.15--0.32. A same-text control shows that this is an artefact. When the \emph{base} model reads the same short texts, its overlap with its own long-text route is already 0.17--0.39; when the trained and base models read the same short texts, their routes overlap at 0.78--0.86 (\cref{fig:compression}c). Most of the apparent change is a shift in the distribution of text, not of the weights. Thus, representational comparisons between reasoning models of different lengths should be made on identical inputs.
+\begin{center}
+\begin{tabular}{lc}
+    Comparison & Route overlap \\
+    \hline
+    $R(\theta_b,T_b)$ vs. $R(\theta_c,T_c)$
+        & 0.15--0.32 \\
+    $R(\theta_b,T_b)$ vs. $R(\theta_b,T_c)$
+        & 0.17--0.39 \\
+    $R(\theta_b,T_c)$ vs. $R(\theta_c,T_c)$
+        & 0.78--0.86
+\end{tabular}
+\end{center}
 
-On identical probe texts, the route offers a measure of drift complementary to KL (\cref{fig:compression}b). Fine-tuning on GRPO's outputs ends where GRPO ends, both in route overlap (0.86--0.87 versus 0.84 for Qwen3-1.7B) and in accuracy, replicating at the level of representations the finding of \citet{shenfeld2026razor} that the data, not the algorithm, matters. At matched KL, both stay closer to the base route than fine-tuning on human-written traces, whose overlap falls faster.
+\arr{} Changing the text alone substantially changes the route;
+changing the weights at fixed text does so much less.
 
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=\textwidth]{figures/fig2_compression}
-  \caption{\textbf{Compression changes the text more than the route.} \textbf{(a)} GSM8K accuracy against answer length for three base models (open markers) and their compressed versions: GRPO with a length penalty (blue), supervised fine-tuning on GRPO's outputs at two learning rates (green), on front-truncated traces (red) and on full traces (grey). \textbf{(b)} For Qwen3-1.7B checkpoints along training, overlap between the trained and base routes on fixed probe texts against KL to the base model on the same texts. \textbf{(c)} Same-text control for GRPO-compressed models: overlap with the base route when the trained model reads its own short outputs (pink), when the base model reads those same outputs (grey), and when the trained and base models are compared on identical text (blue).}
-  \label{fig:compression}
+[Need to control for the distribution of sentences when comparing
+reasoning geometry across checkpoints.]
+
+\begin{figure}[!ht]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig2_compression.pdf}
+    \caption{\textbf{RL-based compression.}
+    (a) Length/accuracy trade-off.
+    (b) Route overlap and divergence throughout training on fixed probes.
+    (c) Most of the route overlap is recovered by fixing the text.}
+    \label{fig:compression}
 \end{figure}
 
-% \comment{}
 
-%% =====================================================================================
-\section{Routes at the Tool Boundary}
-\label{sec:agent}
+%% ============================================================
+\section{CoT controllability and meta-awareness}
 
-In agent loops, a model reads tool replies that may be stale, erroneous or adversarial, and perturbations inside a chain of thought are known to derail or lengthen reasoning \citep{vonrecum2026robust}. \citet{abdelnabi2025drift} showed that the change in activations caused by reading external data reveals prompt injections, using a classifier trained on these activation deltas. We ask two narrower questions: whether the route, fitted only on clean reasoning, gives a training-free signal on bad tool replies, and what the route does causally at a tool boundary.
 
-\paragraph{A training-free signal for repeated replies.} We run multi-turn tool-use episodes with Qwen3 models from 1.7B to 14B, replace the tool reply with one of six corrupted versions (500 each, against 500 clean replies), and score each reply before the model generates anything, either by its token perplexity or by the off-route fraction of the residual update it causes. For most corruptions (injections, tool errors, contradictions), perplexity is as good as or better than the route signal (\cref{fig:agent}a). The exception is a reply that repeats the previous one verbatim, which is fluent and therefore unsurprising to the model: there the route signal reaches AUROC 0.85 in Qwen3-14B against 0.62 for perplexity, with a true-positive rate of 41\% at 5\% false positives. This signal emerges with scale: it is inverted at 1.7B and reaches 0.77--0.86 from 4B upwards at 75\% depth (\cref{fig:agent}b). A string comparison would also catch exact repeats; the interest is that the model's state registers a reply that adds nothing, even when its wording is natural.
+\subsection{CoT controllability}
 
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=0.85\textwidth]{figures/fig3_agent}
-  \caption{\textbf{The route flags fluent but useless tool replies.} \textbf{(a)} AUROC for separating six kinds of corrupted tool reply from clean ones in Qwen3-14B (500 replies each), using the reply's token perplexity (grey) or the off-route fraction of the residual update it causes at 75\% depth (blue), both computed before any token is generated. \textbf{(b)} AUROC on verbatim repeated replies across Qwen3 sizes: the route signal at 75\% depth works from 4B upwards and is inverted at 1.7B; at 50\% depth it works only at 14B; perplexity stays near chance.}
-  \label{fig:agent}
-\end{figure}
+RLVRed models struggle/can't modify the output style of their CoTs~\citep{yuehhan2026struggle}, even though they can with their final answers. Why? What does that reveal? CoT controllability decreases with increased RLVR training. It decreases with problem difficulty and longer reasoning. It generally increases with model size.
 
-\paragraph{The route carries ``wrap up''.} We then edit the route at the tool boundary in Qwen3-4B (layer 27, 80 tool replies). After an untouched clean reply the model ends its thinking and answers 80\% of the time; removing 16 random dimensions leaves this at 79\%, and halving all off-route dimensions at 78\%, but removing the 16 route dimensions drops it to 28\% (\cref{fig:toolroute}). The decision to conclude, which probes can read from hidden states \citep{zhang2025know,nagle2026terminator,han2026decodability}, is thus carried causally by the route. Removing the route does not, however, protect against injected replies: the hijack rate stays between 25\% and 38\% under every edit.
+Definitions from literature (esp~\citep{asvin2026enaction,asvin2026persona,lindsey2025introspection}):
+\begin{enumerate}
+    \item Self-recognition: the model's accessible representation of its ongoing (reasoning) behaviour.
+    \item Enaction: the mode's ability to act and influence its self-recognition and to ``choose'' its own behavior.
+    \item Objective mismatch: The model can regulate generation but prioritizes task correctness over stylistic constraints.
+    \item Policy rigidity: RL concentrates probability mass around stereotyped reasoning trajectories, making deviations difficult (but possible by lowering distribution sharpness?)
+\end{enumerate}
 
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=0.62\textwidth]{figures/fig4_tool_route}
-  \caption{\textbf{Removing the route stops the model from wrapping up.} Qwen3-4B, layer 27, 80 tool replies, one seed. Blue: share of clean replies after which the model ends its thinking; red: share of injected replies that hijack the answer. Removing the 16 route dimensions cuts wrap-up from 80\% to 28\%, while removing 16 random dimensions or halving everything off the route leaves it unchanged. ``Keep only route'' deletes 2{,}544 of 2{,}560 dimensions and breaks the model, so it serves only as a floor.}
-  \label{fig:toolroute}
-\end{figure}
+\Hypothesis{contextual learning of pretraining teaches a representation of ``modifying one's own output'', i.e. meta-awareness, awareness of the text/generation which RLVR does not have.}
 
-%% =====================================================================================
-\section{Open Questions}
+If meta-awareness exists, can we extend it to CoT? What does that change/add? Does it help/hurt reasoning? If not, what does it do? How can we define meta-aware
 
-If the route carries the control state of reasoning, which variables does it encode beyond checking and concluding, and can a skipped intermediate value be read from the state at the point of the jump, rather than inferred from route geometry?
+Though the og paper~\citep{yuehhan2026struggle} (cited above, but just recite here) shows that ``eliciting controllability by adversarially optimizing prompts doesn't meaningfully increase controllability'', \citet{dolev2026tell} shows that injecting self-guidelines as the start of the CoT, or even a reminder to follow the user's guidelines, improves CoT self-control $\Rightarrow$ self-modification representation not wiped, just locked. Doesn't seem to be able to pass the start of the \texttt{<think>} token.
 
-% \comment{}
+\citet{vandeventer2026firsttokens} offer an explanation: the first few tokens after \texttt{<think>} witness an entropy collapse, and prefilling them/masking high-likelihood options for them significantly improve down-the-road controlability.
 
-%% =====================================================================================
-\section{Ongoing Experiments}
+% === [ADD 1] ===
+\Question{Is CoT controllability domain-general? I.e. does style control,
+concept suppression, strategy switching etc. rely on a common control
+mechanism $\mathcal{M}_{\mathrm{ctrl}}$?}
 
-\begin{itemize}[leftmargin=*,itemsep=2pt]
-  \item \textbf{Tasks with known intermediates.} Arithmetic in base 10 versus base 7 and two-hop factual questions, where the value a skipped step should compute is known, with probes for that value at the point of the jump. Base 7 serves as the positive control that a measure must pass before it is used to predict failures.
-  \item \textbf{More seeds and larger samples for the causal edits.} Repeating the route-removal experiments over several seeds and a few hundred problems and tool replies, and editing the route on the same sentence-level updates it is fitted on.
-  \item \textbf{Cross-family alignment on different text.} Comparing Qwen and Llama routes on traces each model generated itself, to separate shared structure from shared input.
-  \item \textbf{Compression with a longer budget.} Re-evaluating the compressed models with a 2{,}048-token cap and three seeds, so that held-out accuracy is not confounded by truncation.
-  \item \textbf{Fear inside reasoning.} Tracking fear and refusal representations sentence by sentence through a thinking model's chain of thought under jailbreaks, joining this project with our work on emotion representations.
+\Hypothesis{The failure of instructions to cross \texttt{<think>}
+is due to a common gating mechanism. Can we isolate it by intersecting
+the circuits involved in different control tasks?}
+% === [/ADD 1] ===
+
+% === [ADD 2] ===
+\Experiment{Same constraint in (a) user prompt, (b) prefilled CoT
+\citep{dolev2026tell}, (c) final answer. Repeat for style, concept
+suppression and strategy switching. Patch (b) into (a) at the
+\texttt{<think>} boundary and mid-CoT. Overlap of causal heads/subspaces
+across tasks? Compare with PC1 of Section~1 (checking/backtracking
+vs. arithmetic).}
+% === [/ADD 2] ===
+
+The fact that prefilling/forcing unlikely tokens recovers (temporarily), and that the longer the CoT/the harder the problem, the less self-control there is, seems to confirm that RLVR fundamentally biases generations away from self-control, maybe in a low-dimensional channel highly optimized for reasoning? LLMs probably lose many other emergent capabilites, learned implicitly from diverse pretraining datasets.
+
+\Hypothesis{Prefilling, or Making it model take paths and generations it wouldn't likely take or enter even routes and trajectories it wouldn't normally take under RL VR, i.e. low probability paths kind of forces it to fall back onto the pre-training distribution, which is muted and diminished by RLVR, which explains why it would recover some of its emerging capabilities.}
+
+% === [ADD 3] ===
+\Hypothesis{RLVR affects different forms of metacognition differently:
+\begin{itemize}
+    \item Stereotyped reflection/backtracking $\uparrow$
+    \item Stylistic control gated at \texttt{<think>}
+    \item Online monitoring $\rightarrow$ control weakened
+    (competes with object-level reasoning?)
+\end{itemize}}
+% === [/ADD 3] ===
+
+% === [ADD 4] ===
+\Hypothesis{Monitoring without control can actually be harmful
+(cf. ironic process theory \citep{wegner1994ironic}).
+Monitoring a forbidden concept/error keeps its representation active
+$\rightarrow$ meta-discussion, concept leakage, overthinking.}
+
+\Question{Does increasing monitoring without restoring control
+actually worsen reasoning?}
+% === [/ADD 4] ===
+
+% === [ADD 5] ===
+\Experiment{Steer $\mathcal{M}_{\mathrm{mon}}$,
+$\mathcal{M}_{\mathrm{ctrl}}$, both, or norm-matched random directions.
+Measure concept leakage, suppression/accuracy trade-off and
+overthinking across difficulty levels (MATH-500/GPQA).
+Is PC1 from Section~1 stereotyped backtracking or actual control?}
+% === [/ADD 5] ===
+
+Possible explanations:
+\begin{enumerate}
+    \item Representation deficit: The model lacks an accessible representation of its ongoing reasoning behaviour.
+    \item Control deficit: The representation exists, but cannot adequately regulate generation.
+    \item Objective mismatch: The model can regulate generation but prioritizes task correctness over stylistic constraints. test.
+    \item Policy rigidity: RL concentrates probability mass around stereotyped reasoning trajectories, making deviations difficult (but possible by lowering distribution sharpness?)
+\end{enumerate}
+
+\Question{The Thinking-Tag Dissociation: Does RLVR Suspend ``Enaction'' Inside CoT?} \arr{} almost certainly yes/shown to be positive.
+\Experiment{Cross-channel self-recognition probes: Apply Asvin \& Lindsey's~\citep{asvin2026enaction} enaction and prefill-detection tests mid-CoT versus mid-final-answer across RLVR training checkpoints (e.g., OLMo-3 RL-Zero checkpoints used by \citet{yuehhan2026struggle}). Does the model become worse at detecting injected prefills or tracking its own commitments inside CoT as RLVR progresses, while staying sharp in the final response?\par
+Persona / self-direction steering: Extract the ``enactive assistant'' or self-recognition activation direction from the final-answer regime and steer it inside the CoT. If steering restores CoT controllability without token prefilling or banning, you have causal evidence that CoT uncontrollability is a regime dissociation, not just opening-token entropy collapse.}
+
+
+\subsection{Meta-awareness}
+
+\textbf{Need to solidly define meta-awareness: not just ability to reflect on self, but intuitive/latent conscience/representation of one's own process + ideally, ability to modify it (ties back to controllability)}
+
+% === [ADD 6] ===
+Following \citet{li2025metacognitive,lindsey2025introspection},
+we could define general metacognition mechanistically as two things:
+\begin{enumerate}
+    \item Monitoring ($\mathcal{M}_{\mathrm{mon}}$): accessible
+    representation of ongoing internal computation (active concepts,
+    branch viability, origin of tokens etc.), beyond what can be
+    inferred from the text itself.
+    \item Control ($\mathcal{M}_{\mathrm{ctrl}}$): ability to act on
+    these representations according to an arbitrary objective.
+\end{enumerate}
+
+\arr{} General metacognition iff these mechanisms are shared across
+unrelated tasks?
+% === [/ADD 6] ===
+
+Models possess privileged information about their own behavioural policies, including hypothetical behaviour~\citep{binder2025inward}.
+Models can articulate behavioural tendencies acquired through fine-tuning without having been explicitly taught descriptions of those tendencies~\citep{betley2025tell}.
+Models sometimes detect injected activation concepts, distinguish their own intended outputs from artificial prefills, and intentionally modulate internal representations~\citep{lindsey2025introspection}.
+
+% === [ADD 7] ===
+\Hypothesis{RLVR doesn't necessarily destroy self-recognition
+inside CoT, but rather the ability to act on it
+($\mathcal{M}_{\mathrm{mon}}$ intact,
+$\mathcal{M}_{\mathrm{ctrl}}$ diminished).}
+
+\Question{How much of this is due to the weights vs. the generated
+text? (cf. Section~2)}
+% === [/ADD 7] ===
+
+% === [ADD 8] ===
+\Experiment{Neurofeedback \citep{li2025metacognitive},
+prefill/concept detection \citep{lindsey2025introspection,asvin2026enaction}
+inside vs. outside \texttt{<think>}, across RLVR checkpoints.
+Measure effective dimensionality of monitoring/control.
+Repeat with fixed traces across checkpoints (Section~2)
+$\rightarrow$ weight-level suppression or text-induced lock-in?}
+% === [/ADD 8] ===
+
+% === [ADD 9] ===
+\Experiment{Probe mid-CoT activations for (i) internal semantic axes,
+(ii) prefill detection, (iii) branch viability (MC rollouts).
+Shared monitoring subspace across all three?}
+% === [/ADD 9] ===
+
+\Hypothesis{this is most of all a consequence of high-dimensional representations of data prediction. The same weight-signal which teaches the model to act a certain way ``leaks'' into generations and self-perception of the model that asks it to predict how it outputs, as the model represents it to act along it.}
+
+\Question{How does meta-awareness emerge in training, exactly? If in pretraining, how?}
+
+Analog: \citet{shah2025rethinking} tracks the emergence of self-correction across pretraining checkpoints. Reflective abilities emerge relatively early and improve throughout pretraining, without requiring RLVR.
+
+\citet{zhu2025emergence}, particularly damaging to the novelty of a representation-based hypothesis about self-reflection:
+\begin{itemize}
+    \item Self-reflection exists in pretrained models but is rarely spontaneously elicited.
+    \item Reflective and non-reflective contexts are separable in activation space.
+    \item The authors identify a self-reflection direction in both pretrained and reasoning-tuned models.
+    \item Steering this direction improves reasoning performance by up to 12\%, according to their experiments.
+\end{itemize}
+However, reflection is not necessarily awareness of generation as a process.
+
+\arr{} but again, not really meta-awareness, reflection. However $\Rightarrow$ \Hypothesis{meta-awareness is built during pre-training (esp via representations) and leveraged+elicited during post-training (esp SFT, which RLVR could break down)} this is supported by \citet{asvin2026enaction}.
+
+% === [ADD 10] ===
+\Question{Is the loss of metacognition under RLVR necessary for
+reasoning performance, or just a byproduct of distribution sharpening?
+Can we induce more general metacognition than exists after SFT?}
+
+\Hypothesis{If metacognition is domain-general, training/steering it
+on one task should improve it on other, unrelated tasks.}
+% === [/ADD 10] ===
+
+% === [ADD 11] ===
+\Experiment{Extract control directions/circuits on simple
+non-reasoning tasks (style, neurofeedback). Steer along them inside
+\texttt{<think>} on unseen tasks: concept suppression,
+strategy switching, early exit from bad reasoning branches.
+Zero-shot transfer?}
+% === [/ADD 11] ===
+
+% === [ADD 12] ===
+\Experiment{RLVR vs. RLVR + preservation penalty on
+$\mathcal{M}_{\mathrm{ctrl}}$ only (Qwen3-1.7B/4B).
+Sweep $\lambda$ $\rightarrow$ Pareto frontier between reasoning
+(pass@1/k, token efficiency) and metacognition.
+Can we retain both?}
+% === [/ADD 12] ===
+
+% === [ADD 13] ===
+\Experiment{RLVR with auxiliary metacognitive rewards:
+(i) intentionally modifying one's own internal representations
+(random semantic axes, cf. \citet{li2025metacognitive}),
+(ii) predicting the success of one's ongoing reasoning,
+and switching strategies when appropriate (reward calibration
+and compute efficiency).
+Evaluate zero-shot on concept suppression, prefill detection,
+unseen reasoning tasks etc.}
+
+\arr{} Can we train the general ability to monitor/modify one's
+own computation, rather than specific metacognitive behaviours?
+% === [/ADD 13] ===
+
+%% ============================================================
+\section{Open questions and next experiments}
+
+\paragraph{after visio with Paul:} create fixed token/spans for different levels of verbosity or phrasing and see how latent trajectory/performance evolves.
+
+Trajectoires différentes selon question, même déterministe (verbosité/clarté etc), mais à quel point est-ce que dist sharpening undoes.
+
+How much to tweak phrasing/tokens of the question so that paths/roads of low entropy break down edge of reliability with snr $\Rightarrow$ model has to reconstruct a reasoning state/variables from lossy data = how can a reasoning model induce
+
+
+Does RLVR make reasoning strategies more repeatable at fixed
+question formulation, at the expense of robustness to changes
+in formulation?
+
+\Hypothesis{sharpening within a question formulation
+does not necessarily imply sharpening across semantically
+equivalent formulations.}
+
+\Hypothesis{Distribution sharpening (esp from RLVR) is fundamentally context-dependent, and if you force RLVR to take non-rlvry paths, e.g. via prefill, you naturally see it exit its learned dist sharpening.}
+
+\begin{itemize}
+    \item Question variants with fixed facts, constraints
+    and answer.
+    \item Sample multiple reasoning traces per variant, pre/post-RLVR.
+    \item Use verifiable intermediate values to distinguish actual
+    strategy changes from changes in verbosity/wording.
+    \item Measure inter-formulation vs. intra-formulation variability
+    in strategy, accuracy and hidden-state geometry.
 \end{itemize}
 
 \bibliographystyle{plainnat}
 \bibliography{refs}
+
 \end{document}
+
