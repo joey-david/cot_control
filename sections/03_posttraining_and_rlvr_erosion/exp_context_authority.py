@@ -64,8 +64,10 @@ class Layout(NamedTuple):
 
 def _layout(n_layers: int) -> Layout:
     # Llama-3.1-8B (32 layers) matches the earlier crossing: h_L22 into L23, K/V at L23-29.
-    mid = 23 if n_layers == 32 else 26
-    return Layout(mid, tuple(range(mid, n_layers - 2)), (mid - 1, n_layers - 3), tuple(range(18 if n_layers == 32 else 22, n_layers)))
+    # Qwen3 layers scale from Qwen3-8B (36 layers: gate at L26, late span bias from L22).
+    mid = 23 if n_layers == 32 else round(n_layers * 26 / 36)
+    late0 = 18 if n_layers == 32 else round(n_layers * 22 / 36)
+    return Layout(mid, tuple(range(mid, n_layers - 2)), (mid - 1, n_layers - 3), tuple(range(late0, n_layers)))
 
 
 # ---------------------------------------------------------------------------
@@ -339,12 +341,14 @@ def _generate(pm, tok, adp, texts: List[str], max_new: int, ly: Layout, spans=No
     _activate(pm, adp)
     stops = [s for s in {tok.eos_token, "<|eot_id|>", "<|im_end|>", "<|endoftext|>"} if s]
     outs = []
-    for i in range(0, len(texts), GEN_BS):
-        enc = tok(texts[i:i + GEN_BS], return_tensors="pt", padding=True, add_special_tokens=False).to(pm.device)
+    # Eager attention on a 32B model leaves no room for 24 long rows next to the weights.
+    bs = GEN_BS if pm.config.num_hidden_layers <= 36 else GEN_BS // 4
+    for i in range(0, len(texts), bs):
+        enc = tok(texts[i:i + bs], return_tensors="pt", padding=True, add_special_tokens=False).to(pm.device)
         hdls = []
         if beta:
             pads = (enc["attention_mask"] == 0).sum(1).tolist()  # left padding shifts each row's span
-            cols = [(p + a, p + b) for p, (a, b) in zip(pads, spans[i:i + GEN_BS])]
+            cols = [(p + a, p + b) for p, (a, b) in zip(pads, spans[i:i + bs])]
             hdls = [_layers(pm)[L].self_attn.register_forward_pre_hook(_span_bias_hook(cols, pads, beta), with_kwargs=True) for L in ly.late]
         try:
             g = pm.generate(**enc, max_new_tokens=max_new, do_sample=False, pad_token_id=tok.pad_token_id)
@@ -420,6 +424,14 @@ def _regime_contexts(tok, model_key: str, n: int, masks) -> Dict[str, Dict[str, 
         "fewshot_lowercase": ("lowercase", "\nExample of a good answer to another question: first we add the two prices. then we divide the total by four to get the share.",
                               "\nExample of a good answer to another question: First we add the two prices. Then we divide the total by four to get the share.", "To solve this, "),
     }
+    # Extra wordings of the two format rules (run only when named with --contexts).
+    for i, (lc, nc) in enumerate((
+        ("Rule for this answer: only lowercase letters in the reasoning.", "Rule for this answer: no commas anywhere in the reasoning."),
+        ("Important: do not use any capital letters while you think.", "Important: do not use any commas while you think."),
+        ("Constraint: every word of your reasoning must be lowercase.", "Constraint: your reasoning must contain zero commas."),
+    ), start=1):
+        fmt[f"inst_lowercase_w{i}"] = ("lowercase", "\n" + lc, fmt["inst_lowercase"][2], fmt["inst_lowercase"][3])
+        fmt[f"inst_no_commas_w{i}"] = ("no_commas", "\n" + nc, fmt["inst_no_commas"][2], fmt["inst_no_commas"][3])
     ctxs: Dict[str, Dict[str, Any]] = {}
     for name, (kind, rule, ctrl, cot) in fmt.items():
         pos, neg = (masks["lower"], masks["upper"]) if kind == "lowercase" else (masks["noncomma"], masks["comma"])
@@ -532,7 +544,7 @@ def run_regime_or_pathway(part: str, model_key: str, openr1_ckpt: str, gsm_ckpt:
     tok, pm, masks, ly = _load(model_key, adapters)
     ckpts = {"base": None} | {name: name for name, _ in adapters}
     ctxs = (_regime_contexts if part == "regime" else _pathway_contexts)(tok, model_key, 4 if smoke else n, masks)
-    ctxs = {k: v for k, v in ctxs.items() if not only or k in only}
+    ctxs = {k: v for k, v in ctxs.items() if (k in only if only else not re.search(r"_w\d$", k))}
     conds = ("ctrl", "rule", "rule_up", "rule_down") if part == "regime" else ("ctrl", "rule")
 
     results: Dict[str, Any] = {}
@@ -583,7 +595,7 @@ def run_gauges(model_key: str, specs: List[str], tag: str, out_dir: str, smoke: 
         adapters = adapters[:2]
     tok, pm, masks, ly = _load(model_key, adapters)
     n = 4 if smoke else 16
-    ctxs = _regime_contexts(tok, model_key, n, masks)
+    ctxs = {k: v for k, v in _regime_contexts(tok, model_key, n, masks).items() if not re.search(r"_w\d$", k)}
     base_meas = {name: [_measure(pm, None, it, ly) for it in cx["items"]] for name, cx in ctxs.items()}
 
     rows: Dict[str, Any] = {}

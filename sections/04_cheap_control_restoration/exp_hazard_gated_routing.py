@@ -37,7 +37,7 @@ import torch.nn.functional as F
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from common import Clock, MODELS, dump, extract_answer, extract_think_span, get_git_hash, log, same
+from common import Clock, MODELS, boot_ci, dump, extract_answer, extract_think_span, get_git_hash, log, same
 from rebuild_common import _crop_dynamic_cache, grade_think_ifeval, load_gsm8k_test, render_region_prompt
 from tasks import load_math500_items
 from eval_rl_vllm import _resolve_ckpts
@@ -70,6 +70,7 @@ def run_hazard_gated_routing(
     openr1_ckpt: Optional[str],
     out_dir: str,
     smoke: bool = False,
+    n: int = 48,
 ) -> Dict[str, Any]:
     tok = AutoTokenizer.from_pretrained(MODELS[model_key], trust_remote_code=False)
     if tok.pad_token_id is None:
@@ -238,7 +239,7 @@ def run_hazard_gated_routing(
     part1_res: Dict[str, Any] = {}
     part1_items: Dict[str, Any] = {}
     if is_peft:
-        n_ev = 8 if smoke else 48
+        n_ev = 8 if smoke else n
         math_items = load_math500_items(n=n_ev, seed=99, min_level=3, max_level=5)
         gsm_items = load_gsm8k_test(n=n_ev, seed=0)
 
@@ -280,7 +281,7 @@ def run_hazard_gated_routing(
             gs_acc = [float(same(extract_answer("</think>" + tx if "</think>" not in tx else tx), it["answer"])) for tx, it in zip(t_gs, gsm_items)]
 
             part1_res[cond_name] = {
-                "nc_span": float(np.mean(nc_ok)), "nc_closed": float(np.mean(nc_cl)), "nc_math_acc": float(np.mean(nc_acc)),
+                "nc_span": float(np.mean(nc_ok)), "nc_span_ci95": boot_ci(nc_ok), "lc_span_ci95": boot_ci(lc_ok), "nc_closed": float(np.mean(nc_cl)), "nc_math_acc": float(np.mean(nc_acc)),
                 "lc_span": float(np.mean(lc_ok)), "lc_closed": float(np.mean(lc_cl)), "lc_math_acc": float(np.mean(lc_acc)),
                 "trig_rate_nc": tr_nc, "trig_rate_lc": tr_lc, "trig_rate_ma": tr_ma,
                 "math_acc": float(np.mean(ma_acc)), "math_closed": float(np.mean(ma_cl)), "gsm8k_acc": float(np.mean(gs_acc)),
@@ -350,8 +351,9 @@ def run_hazard_gated_routing(
             log(f"  [General {dom:16s} {c_lbl:18s}] acc={np.mean(accs):.3f}")
 
     out_obj = {"git_hash": get_git_hash(), "model": model_key, "openr1_hazard_gated": part1_res, "openr1_items_sample": part1_items, "general_free_gen": part2_res}
-    dump(out_obj, f"{out_dir}/{model_key}_hazard_gated_routing.json")
-    log(f"Saved {out_dir}/{model_key}_hazard_gated_routing.json")
+    path = f"{out_dir}/{model_key}_hazard_gated_routing{'' if n == 48 else f'_n{n}'}.json"
+    dump(out_obj, path)
+    log(f"Saved {path}")
     return out_obj
 
 
@@ -360,11 +362,12 @@ def main():
     ap.add_argument("--model", default="llama3.1-8b")
     ap.add_argument("--openr1-ckpt", default="results/exp78_s5_llama/ckpt_exp7_llama3.1-8b_std_grpo_s0@150")
     ap.add_argument("--out", default="results/sec04_general")
+    ap.add_argument("--n", type=int, default=48, help="MATH/GSM8K items per condition")
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     clock = Clock(60.0)
-    run_hazard_gated_routing(args.model, args.openr1_ckpt, args.out, smoke=args.smoke)
+    run_hazard_gated_routing(args.model, args.openr1_ckpt, args.out, smoke=args.smoke, n=args.n)
     log(f"Done in {clock.used_min():.1f} min")
 
 
