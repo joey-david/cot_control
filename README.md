@@ -1,17 +1,18 @@
-# Control, Not Computation: A Shared Low-Dimensional Route in Chain-of-Thought Residual Updates
+# Represented, Not Obeyed: Context-Sensitive Chain-of-Thought Control Under Reasoning Post-Training and RLVR
 
-Sentence-level residual updates in Qwen3 reasoning traces reuse a 16-dimensional *route* that is shared across problems, datasets and model families. It encodes the control state of reasoning (checking, concluding) rather than its arithmetic, and we use it to compare compressed reasoners and to inspect tool replies in agent loops.
+Starting from the observation that reasoning and RLVR models often obey rules inside their chain of thought poorly, this repository investigates **how a model converts a rule into a context-appropriate continuation choice, what transfers to unfamiliar rules, where reasoning post-training weakens that circuit, and how to restore high controllability alongside high accuracy cheaply**.
 
-- **Report:** [`report/main.pdf`](report/main.pdf) · source [`report/main.tex`](report/main.tex)
-- **Figures:** [`figures/`](figures/) · regenerate with `python figures/make_figures.py`
-- **Results (Jean-Zay JSONs):** [`results/jz/`](results/jz/)
-- **Shared code (route fitting, scaling, metrics):** [`pilots/common.py`](pilots/common.py)
-- **Experiments:**
-  - routes across sizes and datasets: [`pilots/e1_atlas.py`](pilots/e1_atlas.py)
-  - route axes: [`pilots/e15_axes.py`](pilots/e15_axes.py) · cross-family alignment: [`pilots/e17_cross_family.py`](pilots/e17_cross_family.py)
-  - causal route edits: [`pilots/e16_causal.py`](pilots/e16_causal.py)
-  - compression: [`pilots/e9b_compress.py`](pilots/e9b_compress.py), [`pilots/e9b_report.py`](pilots/e9b_report.py)
-  - agent tool replies: [`pilots/e11_agentic.py`](pilots/e11_agentic.py), [`pilots/e13_detect.py`](pilots/e13_detect.py)
-  - skip experiments (null, kept for reference): [`pilots/skip_stage.py`](pilots/skip_stage.py), [`pilots/analyze_skip.py`](pilots/analyze_skip.py), [`pilots/e5_foreign.py`](pilots/e5_foreign.py), [`pilots/e6_collapse.py`](pilots/e6_collapse.py)
-- **Jean-Zay jobs:** [`pilots/run.sbatch`](pilots/run.sbatch), [`pilots/env.sh`](pilots/env.sh), [`pilots/lists/`](pilots/lists/)
-- **Background:** [initial question](docs/question.md) · [original experiment plan](docs/experiments_plan.md)
+## Repository Structure & Intuition
+
+The codebase is organized by the four questions of the paper, rather than chronological drafts:
+
+- [`core/`](core/): Shared foundation — model registry, clean-BOS & think-span extraction, exact Bernoulli + conditional KL decomposition metrics ([`kl_metrics.py`](core/kl_metrics.py)), Slurm H100 runners ([`core/sbatch/`](core/sbatch/)), and CPU unit tests ([`core/test_core.py`](core/test_core.py)).
+- [`sections/01_localization_and_repair/`](sections/01_localization_and_repair/): **Where Control Lives & Paired Comparison Repair.** Equal-length RoPE KV splicing, residual replacement vs saturation traps, matched-suppression gradient controls on identical events, and exact binary-plus-conditional KL splits across Llama-3.1-8B and Qwen3-8B.
+- [`sections/02_context_selection_and_transfer/`](sections/02_context_selection_and_transfer/): **Context-Appropriate Selection, Cross-Context Transplant & Rule Transfer.** Decisive polysemous substitution assay (forbidding `"bank"` in financial vs river contexts -> `"lender"` vs `"shore"`), head/MLP localization, cross-context component transplants distinguishing replacement-specific signals from downstream context interpretation, and transfer to unfamiliar rules, free generation, and Qwen3-8B.
+- [`sections/03_posttraining_and_rlvr_erosion/`](sections/03_posttraining_and_rlvr_erosion/): **How Post-Training & RLVR Erode Causal Authority.** Controlled GRPO runs on hard low-reward OpenR1-Math vs solvable GSM8K, `Writer × Reader` layer swaps across controlled Llama checkpoints and the 32B trio (`Qwen2.5-32B-Inst -> R1 -> QwQ`), separating signal shrinkage from downstream readout insensitivity.
+- [`sections/04_cheap_control_restoration/`](sections/04_cheap_control_restoration/): **Leveraging the Mechanism for Cheap Control Restoration.** Targeted late-layer causal/lightweight interventions to retain high CoT controllability on high-performing RLVR models without full re-RL or SFT.
+- [`figures/`](figures/): Active publication figures ([`fig1_sec01_repaired.png`](figures/fig1_sec01_repaired.png), [`fig2_sec02_two_stage.png`](figures/fig2_sec02_two_stage.png), [`fig3_sec03_rlvr_wr.png`](figures/fig3_sec03_rlvr_wr.png), [`fig4_sec04_restoration.png`](figures/fig4_sec04_restoration.png)) + [`make_paper_figures.py`](figures/make_paper_figures.py).
+- [`results/`](results/): Verified active JSON summaries synced from Jean-Zay.
+- [`docs/`](docs/): [`paper_plan_and_abstract.md`](docs/paper_plan_and_abstract.md), [`experiments.md`](docs/experiments.md), and [`section3_jean_zay_plan.md`](docs/section3_jean_zay_plan.md).
+- [`video/`](video/): Compiled working manuscript and 15-minute narrated walkthrough ([`walkthrough.mp4`](video/walkthrough/out/walkthrough.mp4)).
+- [`archive/`](archive/): Earlier 16D shared-route pilots (`pilots_16d/`), legacy Wave-1 `exp1..exp8` scripts/results (`wave1_sec3/`), and legacy figures (`figures_legacy/`).
