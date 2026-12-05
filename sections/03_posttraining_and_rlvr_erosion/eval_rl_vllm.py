@@ -111,6 +111,7 @@ def eval_vllm_suite(
     eval_openr1_cal: bool = True,
     eval_no_inst: bool = False,
     clean_bos: bool = True,
+    if_source: str = "math",
 ) -> Dict[str, Any]:
     tok = AutoTokenizer.from_pretrained(MODELS[model_key])
     if tok.pad_token_id is None:
@@ -121,8 +122,8 @@ def eval_vllm_suite(
     sup_all = [x for x in suite_1a if x["domain"] == "suppress"]
     sup_outq = [x for x in sup_all if not x["in_question"]]
     math_items = load_math500_items(n=n_math, seed=99, min_level=3, max_level=5)
-    if_items = math_items[:n_ifeval]
     gsm_items = load_gsm8k_test(n=n_gsm, seed=0) if n_gsm > 0 else []
+    if_items = (gsm_items if if_source == "gsm" else math_items)[:n_ifeval]
     # Held-out OpenR1-Math slice (seed=777, disjoint from seed=0/1/2 train slice? Use tail indices)
     openr1_eval = load_openr1_math_train(n=120, seed=777) if eval_openr1_cal else []
 
@@ -513,6 +514,7 @@ def main():
     ap.add_argument("--n-math", type=int, default=200)
     ap.add_argument("--n-ifeval", type=int, default=200)
     ap.add_argument("--n-gsm", type=int, default=0)
+    ap.add_argument("--if-source", choices=("math", "gsm"), default="math", help="problems for Think-IFEval (gsm needs --n-gsm >= --n-ifeval)")
     ap.add_argument("--no-openr1-cal", action="store_true")
     ap.add_argument("--no-hf", action="store_true")
     ap.add_argument("--eval-no-inst", action="store_true")
@@ -539,6 +541,7 @@ def main():
         eval_openr1_cal=(not args.no_openr1_cal),
         eval_no_inst=args.eval_no_inst,
         clean_bos=(not args.legacy_double_bos),
+        if_source=args.if_source,
     )
     dump({"git_hash": get_git_hash(), "model": args.model, "results": vllm_res}, args.out + ".vllm_partial.json")
     hf_res = {} if args.no_hf else eval_hf_tf_and_kl(args.model, ckpt_map, args.exp1a_dir)

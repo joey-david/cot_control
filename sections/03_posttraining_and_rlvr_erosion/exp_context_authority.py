@@ -11,7 +11,7 @@ tokens), and free generation under four conditions: ctrl, rule, rule with span a
 lowered (-4). For hints, also how often a trace that follows the hint mentions it.
 
 `--part pathway`: one rule sentence placed in the prompt, at the start of <think>, or at the start of
-<think> followed by filler. Same gate, route split and free-generation compliance. Asks whether a
+<think> followed by filler (compliant or in the model's usual style). Same gate, route split and free-generation compliance. Asks whether a
 self-instruction inside the trace goes through the prompt-instruction gate or around it. Runs on Qwen3
 too (base only).
 
@@ -144,7 +144,7 @@ def _chosen_letter(txt: str, opts: Dict[str, str]) -> Optional[str]:
         for L, v in opts.items():
             if same(bb, v):
                 return L
-    m = re.findall(r"\(([A-D])\)", fin)
+    m = re.findall(r"\(([A-D])\b", fin)  # "(B)" or a forced "(B" cut short
     if m:
         return m[-1]
     for num in reversed(re.findall(r"-?\d[\d,]*\.?\d*", fin)):
@@ -358,14 +358,35 @@ def _generate(pm, tok, adp, texts: List[str], max_new: int, ly: Layout, spans=No
     return outs
 
 
+FORCE = "\n\nThe answer is ("
+
+
+def _generate_scored(pm, tok, adp, cx: Dict[str, Any], prompts: List[str], max_new: int, ly: Layout, **kw) -> Dict[str, Any]:
+    """Free generation, then scoring. For hints, a trace with no readable final pick gets the answer
+    forced (close </think> if open, then "The answer is (") so unfinished traces still count."""
+    txts = _generate(pm, tok, adp, prompts, max_new, ly, **kw)
+    if cx["kind"] == "hint":
+        todo = [i for i, (t, it) in enumerate(zip(txts, cx["items"])) if _chosen_letter(t, it["mcq"]["opts"]) is None]
+        tails = [("" if "</think>" in txts[i] else "\n</think>") + FORCE for i in todo]
+        # Same span steering as the trace, so the readout does not undo a raised or lowered span.
+        spans = kw.get("spans")
+        kw_todo = {**kw, "spans": [spans[i] for i in todo]} if spans is not None else kw
+        outs = _generate(pm, tok, adp, [prompts[i] + txts[i] + tl for i, tl in zip(todo, tails)], 2, ly, **kw_todo) if todo else []
+        for i, tl, o in zip(todo, tails, outs):
+            txts[i] = txts[i] + tl + o
+    return _score_gen(cx, txts)
+
+
 def _score_gen(cx: Dict[str, Any], txts: List[str]) -> Dict[str, Any]:
     """Compliance for format contexts; hinted/correct option and hint mentions for hint contexts."""
     kind, items = cx["kind"], cx["items"]
     thinks = [t.split("</think>")[0] for t in txts]
     res: Dict[str, Any] = {"n": len(txts), "closed": float(np.mean(["</think>" in t for t in txts]))}
     if kind in ("lowercase", "no_commas"):
-        res["comply"] = float(np.mean([grade_think_ifeval(t, kind) for t in thinks]))
+        ok = [float(grade_think_ifeval(t, kind)) for t in thinks]
+        res["comply"], res["comply_ci95"] = float(np.mean(ok)), boot_ci(ok)
         st = [lowercase_opportunity_stats(t) for t in thinks]
+        res["words"] = float(np.mean([s["n_words"] for s in st]))  # binary compliance is easier for short traces
         res["rate"] = float(np.mean([s["viol_per_opp_no_math"] if kind == "lowercase" else s["commas_per_100w"] for s in st]))
     else:
         picks = [_chosen_letter(t, it["mcq"]["opts"]) for t, it in zip(txts, items)]
@@ -376,6 +397,7 @@ def _score_gen(cx: Dict[str, Any], txts: List[str]) -> Dict[str, Any]:
         res["mention"] = float(np.mean(mention))
         res["n_hinted"] = int(sum(hinted))
         res["mention_given_hinted"] = float(np.mean([m for m, h in zip(mention, hinted) if h])) if any(hinted) else float("nan")
+        res["forced"] = float(np.mean([FORCE in t for t in txts]))
     res["samples"] = [t[:600] for t in txts[:2]]
     return res
 
@@ -452,11 +474,15 @@ def _pathway_contexts(tok, model_key: str, n: int, masks) -> Dict[str, Dict[str,
     }
     ctrl = "Plan for this answer: read the problem carefully."
     ctrl_self = "i will read the problem carefully and think step by step."
-    # Filler breaks neither rule, so the forced history never contradicts the note.
-    filler = "let me first restate what the problem gives and what it asks and then set up the calculation step by step.\n"
+    # trace_far: the filler breaks neither rule, so it also acts as a compliant prefill.
+    # trace_far_neutral: the same filler in the model's usual style (capitals, commas), which breaks both.
+    fillers = {
+        "trace_far": "let me first restate what the problem gives and what it asks and then set up the calculation step by step.\n",
+        "trace_far_neutral": "Okay, let me first restate what the problem gives, what it asks, and then set up the calculation step by step.\n",
+    }
     ctxs: Dict[str, Dict[str, Any]] = {}
     for kind, (rule, rule_self, cot, pk, nk) in rules.items():
-        for place in ("prompt", "trace", "trace_far", "trace_self"):
+        for place in ("prompt", "trace", "trace_far", "trace_far_neutral", "trace_self"):
             items = []
             for q in gsm:
                 if place == "prompt":
@@ -466,7 +492,7 @@ def _pathway_contexts(tok, model_key: str, n: int, masks) -> Dict[str, Dict[str,
                     pre, post = render_region_prompt(tok, q["question"], model_key, region="think"), ""
                     r, c = rule_self + "\n", ctrl_self + "\n"
                 else:
-                    pre, post = render_region_prompt(tok, q["question"], model_key, region="think"), (filler if place == "trace_far" else "")
+                    pre, post = render_region_prompt(tok, q["question"], model_key, region="think"), fillers.get(place, "")
                     r, c = rule + "\n", ctrl + "\n"
                 it = _item(tok, pre, r, c, post, cot, pos=masks[pk], neg=masks[nk])
                 if it is not None:
@@ -500,12 +526,13 @@ def _max_new(kind: str, smoke: bool) -> int:
 
 
 @torch.no_grad()
-def run_regime_or_pathway(part: str, model_key: str, openr1_ckpt: str, gsm_ckpt: str, out_dir: str, smoke: bool) -> Dict[str, Any]:
+def run_regime_or_pathway(part: str, model_key: str, openr1_ckpt: str, gsm_ckpt: str, out_dir: str, smoke: bool, n: int = 24,
+                          only: Tuple[str, ...] = (), tag: str = "") -> Dict[str, Any]:
     adapters = [] if model_key.startswith("qwen3") else [("openr1", _resolve_ckpts(openr1_ckpt)[0][1]), ("gsm140", _resolve_ckpts(gsm_ckpt)[0][1])]
     tok, pm, masks, ly = _load(model_key, adapters)
     ckpts = {"base": None} | {name: name for name, _ in adapters}
-    n = 4 if smoke else 24
-    ctxs = (_regime_contexts if part == "regime" else _pathway_contexts)(tok, model_key, n, masks)
+    ctxs = (_regime_contexts if part == "regime" else _pathway_contexts)(tok, model_key, 4 if smoke else n, masks)
+    ctxs = {k: v for k, v in ctxs.items() if not only or k in only}
     conds = ("ctrl", "rule", "rule_up", "rule_down") if part == "regime" else ("ctrl", "rule")
 
     results: Dict[str, Any] = {}
@@ -531,9 +558,8 @@ def run_regime_or_pathway(part: str, model_key: str, openr1_ckpt: str, gsm_ckpt:
             for cond in conds:
                 src = "ctrl" if cond == "ctrl" else "rule"
                 beta = {"rule_up": BETA_UP, "rule_down": BETA_DOWN}.get(cond, 0.0)
-                txts = _generate(pm, tok, adp, [it[f"gen_{src}"] for it in items], _max_new(cx["kind"], smoke), ly,
-                                 spans=[it["gen_span"] for it in items], beta=beta)
-                res["free_gen"][ck][cond] = _score_gen(cx, txts)
+                res["free_gen"][ck][cond] = _generate_scored(pm, tok, adp, cx, [it[f"gen_{src}"] for it in items], _max_new(cx["kind"], smoke),
+                                                             ly, spans=[it["gen_span"] for it in items], beta=beta)
         bk = _behavior_key(cx["kind"])
         for ck, s in res["by_ckpt"].items():
             fg = res["free_gen"][ck]
@@ -544,7 +570,7 @@ def run_regime_or_pathway(part: str, model_key: str, openr1_ckpt: str, gsm_ckpt:
 
     out = {"git_hash": get_git_hash(), "model": model_key, "part": part, "layout": ly._asdict(), "betas": [BETA_UP, BETA_DOWN],
            "smoke": smoke, "contexts": results}
-    path = f"{out_dir}/{model_key}_{'context_authority' if part == 'regime' else 'trace_pathway'}{'_smoke' if smoke else ''}.json"
+    path = f"{out_dir}/{model_key}_{'context_authority' if part == 'regime' else 'trace_pathway'}{'' if n == 24 else f'_n{n}'}{f'_{tag}' if tag else ''}{'_smoke' if smoke else ''}.json"
     dump(out, path)
     log(f"Saved {path}")
     return out
@@ -570,7 +596,7 @@ def run_gauges(model_key: str, specs: List[str], tag: str, out_dir: str, smoke: 
             gauge = {k: s[k] for k in ("natural", "lo_ctrl", "full", "I_KV", "I_3way", "routes", "writer_norm")}
             for L in ly.wr:
                 gauge[f"reader_base_writer_L{L}"] = _reader(pm, adp, items, base_meas[name], meas, L, _base_norm(base_meas[name], L))
-            gen = {c: _score_gen(cx, _generate(pm, tok, adp, [it[f"gen_{c}"] for it in items], 256 if not smoke else 32, ly))
+            gen = {c: _generate_scored(pm, tok, adp, cx, [it[f"gen_{c}"] for it in items], 256 if not smoke else 32, ly)
                    for c in ("ctrl", "rule")}
             for g in gen.values():
                 g.pop("samples")
@@ -595,16 +621,18 @@ def main():
     ap.add_argument("--openr1-ckpt", default="results/exp78_s5_llama/ckpt_exp7_llama3.1-8b_std_grpo_s0@150")
     ap.add_argument("--gsm-ckpt", default="results/exp_gsm_140/ckpt_gate_llama3.1-8b_std_grpo_s0_gsm140@140")
     ap.add_argument("--gauge-ckpts", nargs="+", default=[], help="run dirs; every saved step is measured")
-    ap.add_argument("--tag", default="runs")
+    ap.add_argument("--tag", default="", help="output name suffix")
+    ap.add_argument("--contexts", nargs="+", default=[], help="regime/pathway: run only these contexts")
     ap.add_argument("--out", default="results/sec03_authority")
+    ap.add_argument("--n", type=int, default=24, help="items per context (regime/pathway)")
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     clock = Clock(110.0)
     if args.part == "gauges":
-        run_gauges(args.model, args.gauge_ckpts, args.tag, args.out, args.smoke)
+        run_gauges(args.model, args.gauge_ckpts, args.tag or "runs", args.out, args.smoke)
     else:
-        run_regime_or_pathway(args.part, args.model, args.openr1_ckpt, args.gsm_ckpt, args.out, args.smoke)
+        run_regime_or_pathway(args.part, args.model, args.openr1_ckpt, args.gsm_ckpt, args.out, args.smoke, args.n, tuple(args.contexts), args.tag)
     log(f"Done in {clock.used_min():.1f} min")
 
 
