@@ -711,7 +711,8 @@ def run_rl_job(args):
         for comp, ans, ic, fw in zip(completions, answer, is_ctrl, forbid_word):
             th, fin = split_think_and_final(comp, args.model)
             has_close = "</think>" in comp
-            ok = bool(has_close and same(extract_answer("</think>" + comp if not has_close else comp), ans))
+            ans_ok = bool(same(extract_answer("</think>" + comp if not has_close else comp), ans))
+            ok = ans_ok if args.model.endswith("-inst") else (has_close and ans_ok)
             r = 1.0 if ok else (0.2 if (need_think_inst and has_close) else 0.0)
             if ic and fw and has_close:
                 th_ids = tok.encode(th, add_special_tokens=False)
