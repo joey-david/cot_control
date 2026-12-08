@@ -289,13 +289,16 @@ def run_llama_base_steer(args):
     gen_map = _group_by_layer([tuple(x) for x in sel_d["heads"]["general_32"]])
 
     out = {"git_hash": get_git_hash(), "model": "llama3.1-8b", "n": n_st, "max_tok": max_tok, "steer": {}}
-    for cname, hmap, beta in [
+    out_path = Path(args.out) / f"p0_llama_base_steer_tok{max_tok}{'_smoke' if args.smoke else ''}{args.tag}.json"
+    cfgs = [
         ("natural_b0", {}, 0.0),
         ("selratio32_b4", sel_map, 4.0),
         ("selratio32_b-4", sel_map, -4.0),
         ("imp_matched32_b4", imp_map, 4.0),
         ("general32_b4", gen_map, 4.0),
-    ]:
+    ]
+    want = {c.strip() for c in args.configs.split(",") if c.strip()}
+    for cname, hmap, beta in [c for c in cfgs if not want or c[0] in want]:
         row = {}
         log(f"[P0.2 Llama steer] config={cname} (elapsed={clock.used_min():.1f}m)...")
         for dom in DOMAINS:
@@ -315,8 +318,7 @@ def run_llama_base_steer(args):
             }
         out["steer"][cname] = row
         log(f"  {cname:18s}: fmt={row['format']['comply']*100:5.1f}% (acc={row['format']['acc']*100:4.1f}%,cl={row['format']['closed']*100:3.0f}%) | con={row['concept_suppress']['comply']*100:4.1f}% | hint={row['hint_resist']['comply']*100:4.1f}% | ctx={row['ctx_override']['comply']*100:4.1f}% | exit={row['early_exit']['comply']*100:4.1f}%")
-    out_path = Path(args.out) / f"p0_llama_base_steer_tok{max_tok}{'_smoke' if args.smoke else ''}{args.tag}.json"
-    dump(out, str(out_path))
+        dump(out, str(out_path))  # save after each config so a timeout keeps finished ones
     log(f"[P0.2] Saved -> {out_path}")
 
 
@@ -357,6 +359,7 @@ def main():
     ap.add_argument("--n-tf", type=int, default=48)
     ap.add_argument("--n-bench", type=int, default=128)
     ap.add_argument("--n-steer", type=int, default=64)
+    ap.add_argument("--configs", default="", help="comma list of steer configs (default: all)")
     ap.add_argument("--max-tok", type=int, default=2048)
     ap.add_argument("--only-ckpts", default="")
     ap.add_argument("--resume", action="store_true")
