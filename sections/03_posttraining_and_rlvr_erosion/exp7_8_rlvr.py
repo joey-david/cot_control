@@ -267,6 +267,7 @@ class CustomSection3GRPOTrainer(GRPOTrainer):
         cal_weight: float = 0.0,
         behav_enc_cpu: Optional[Dict[str, torch.Tensor]] = None,
         ref_behav_lp_cpu: Optional[torch.Tensor] = None,
+        head_anchor_cfg: Optional[Dict[str, Any]] = None,
         log_history: Optional[List[Dict[str, Any]]] = None,
         prompt_to_answer: Optional[Dict[tuple, str]] = None,
         history_path: Optional[str] = None,
@@ -287,6 +288,8 @@ class CustomSection3GRPOTrainer(GRPOTrainer):
         self.cal_weight = cal_weight
         self.behav_enc_cpu = behav_enc_cpu
         self.ref_behav_lp_cpu = ref_behav_lp_cpu
+        self.head_anchor_cfg = head_anchor_cfg
+        self._ha_step = 0
         self.log_history = log_history if log_history is not None else []
         self.prompt_to_answer = prompt_to_answer or {}
         self.history_path = history_path
@@ -347,6 +350,59 @@ class CustomSection3GRPOTrainer(GRPOTrainer):
             ref_lp = self.ref_behav_lp_cpu.to(cur_lp.device)
             kl_b = (ref_lp.exp() * (ref_lp - cur_lp)).sum(-1).mean()
             reg_loss = self.reg_lam * kl_b
+            loss = loss + reg_loss
+        elif self.reg_lam > 0 and self.head_anchor_cfg is not None:
+            # Surgical backpropagating contrastive head-activation anchor on selected 32 heads
+            ha = self.head_anchor_cfg
+            pairs = ha["pairs"]
+            by_layer = ha["by_layer"]
+            n_heads, head_dim = ha["n_heads"], ha["head_dim"]
+            k_batch = min(2, len(pairs))
+            idxs = [(self._ha_step * k_batch + j) % len(pairs) for j in range(k_batch)]
+            self._ha_step += 1
+            base_m = model.get_base_model() if hasattr(model, "get_base_model") else model
+            layers_m = base_m.model.layers
+
+            def _fwd_capture_heads(ids_list: List[List[int]]) -> torch.Tensor:
+                # Disable grad checkpointing briefly on these 2 short sequences so o_proj pre-hooks carry exact grads
+                was_gc = getattr(base_m, "is_gradient_checkpointing", False)
+                if was_gc:
+                    model.gradient_checkpointing_disable()
+                cap: Dict[int, torch.Tensor] = {}
+                hdls = []
+                for L, hs in by_layer.items():
+                    h_t = torch.tensor(hs, dtype=torch.long)
+                    def _pre_o(_m, inp, ly=L, ht=h_t):
+                        x = inp[0][:, -1, :].float().view(inp[0].shape[0], n_heads, head_dim)
+                        cap[ly] = x[:, ht.to(x.device), :]
+                    hdls.append(layers_m[L].self_attn.o_proj.register_forward_pre_hook(_pre_o))
+                try:
+                    max_l = max(len(x) for x in ids_list)
+                    pad_id = self.tok_s3.pad_token_id
+                    inp_ids = torch.full((len(ids_list), max_l), pad_id, dtype=torch.long, device=model.device)
+                    am = torch.zeros((len(ids_list), max_l), dtype=torch.long, device=model.device)
+                    for bi, seq in enumerate(ids_list):
+                        inp_ids[bi, max_l - len(seq) :] = torch.tensor(seq, dtype=torch.long, device=model.device)
+                        am[bi, max_l - len(seq) :] = 1
+                    pos_ids = (am.cumsum(-1) - 1).clamp_min(0)
+                    model(input_ids=inp_ids, attention_mask=am, position_ids=pos_ids, use_cache=False)
+                finally:
+                    for h in hdls:
+                        h.remove()
+                    if was_gc:
+                        model.gradient_checkpointing_enable()
+                return torch.cat([cap[L] for L in sorted(by_layer.keys())], dim=1)  # [B, |S|, D]
+
+            r_seqs = [pairs[i]["ids_rule"] for i in idxs]
+            c_seqs = [pairs[i]["ids_ctrl"] for i in idxs]
+            z_r = _fwd_capture_heads(r_seqs)
+            z_c = _fwd_capture_heads(c_seqs)
+            dz_cur = z_r - z_c
+            dz_ref = torch.stack([pairs[i]["ref_dz"] for i in idxs], dim=0).to(dz_cur.device)
+            zr_ref = torch.stack([pairs[i]["ref_zr"] for i in idxs], dim=0).to(z_r.device)
+            l_delta = ((dz_cur - dz_ref) ** 2).mean() / max(ha["ref_dz_ms"], 1e-5)
+            l_abs = ((z_r - zr_ref) ** 2).mean() / max(ha["ref_zr_ms"], 1e-5)
+            reg_loss = self.reg_lam * (l_delta + 0.25 * l_abs)
             loss = loss + reg_loss
 
         # Exp 8 differentiable forked calibration Brier loss using prompt_mask & raw non-pad length
@@ -465,7 +521,7 @@ def run_rl_job(args):
 
     rows_ds = []
     prompt_to_answer = {}
-    need_think_inst = ("llama" in args.model.lower())
+    need_think_inst = ("llama" in args.model.lower()) or args.model.endswith("-inst")
     for idx, it in enumerate(train_items):
         q_txt = it["question"] + "\nPut your final answer within \\boxed{}."
         if need_think_inst:
@@ -488,9 +544,93 @@ def run_rl_job(args):
     ev_suite = build_eval_suite(tok, args.model, args.exp1a_dir, smoke=args.smoke)
     mask_nw = build_non_word_cont_mask(tok, vocab_size=model.get_output_embeddings().out_features)
 
-    # Subspace / behavioral regularization tensors (Exp 7 mctrl_comp_reg / rand_matched_reg / behav_tf_reg)
+    # Subspace / behavioral / surgical head-protection setup
     reg_layer, P_pen_cpu, ref_probe_h_cpu, ref_norm2, probe_enc_cpu = None, None, None, 1.0, None
     behav_enc_cpu, ref_behav_lp_cpu = None, None
+    head_anchor_cfg: Optional[Dict[str, Any]] = None
+    if args.arm in ("freeze_heads_weights", "head_act_anchor", "head_act_anchor_plus_freeze"):
+        assert args.sel_json and os.path.exists(args.sel_json), f"Missing required --sel-json: {args.sel_json}"
+        sel_data = json.load(open(args.sel_json))
+        sel_heads = [tuple(x) for x in sel_data["heads"][args.head_set]]
+        cfg_m = model.config
+        n_heads = int(cfg_m.num_attention_heads)
+        n_kv = int(getattr(cfg_m, "num_key_value_heads", n_heads))
+        head_dim = int(getattr(cfg_m, "head_dim", cfg_m.hidden_size // n_heads))
+        gs = max(1, n_heads // n_kv)
+        by_layer: Dict[int, List[int]] = {}
+        for L, h in sel_heads:
+            by_layer.setdefault(int(L), []).append(int(h))
+        for L in by_layer:
+            by_layer[L] = sorted(by_layer[L])
+        log(f"[Surgical RLVR] arm={args.arm} head_set={args.head_set} n_heads={len(sel_heads)} across {len(by_layer)} layers")
+
+        # 1. Exact LoRA gradient-masking freeze on selected heads' Q/K/V/O slices
+        if args.arm in ("freeze_heads_weights", "head_act_anchor_plus_freeze"):
+            base_m = model.get_base_model() if hasattr(model, "get_base_model") else model
+            layers_m = base_m.model.layers
+            for L, hs in by_layer.items():
+                sa = layers_m[L].self_attn
+                q_mask = torch.ones((n_heads * head_dim, 1), dtype=torch.float32)
+                kv_mask = torch.ones((n_kv * head_dim, 1), dtype=torch.float32)
+                o_mask = torch.ones((1, n_heads * head_dim), dtype=torch.float32)
+                for h in hs:
+                    q_mask[h * head_dim : (h + 1) * head_dim, :] = 0.0
+                    o_mask[:, h * head_dim : (h + 1) * head_dim] = 0.0
+                    kvh = h // gs
+                    kv_mask[kvh * head_dim : (kvh + 1) * head_dim, :] = 0.0
+                for proj_name, mask_t in (("q_proj", q_mask), ("k_proj", kv_mask), ("v_proj", kv_mask)):
+                    p_b = getattr(sa, proj_name).lora_B["default"].weight
+                    p_b.register_hook(lambda g, mt=mask_t: g * mt.to(device=g.device, dtype=g.dtype))
+                p_oa = sa.o_proj.lora_A["default"].weight
+                p_oa.register_hook(lambda g, mt=o_mask: g * mt.to(device=g.device, dtype=g.dtype))
+            log(f"[Surgical RLVR] Registered exact Q/K/V/O LoRA freeze hooks for {len(sel_heads)} heads.")
+
+        # 2. Contrastive head-activation anchor on 12 strictly disjoint seed=0 control pairs (format + concept + early_exit)
+        if args.arm in ("head_act_anchor", "head_act_anchor_plus_freeze"):
+            sys.path.insert(0, str(_ROOT / "sections" / "05_universal_circuit"))
+            from suite_5domain import build_five_domain_suite
+            suite_anc = build_five_domain_suite(tok, args.model, n=(4 if args.smoke else 12), seed=0)
+            anc_items = []
+            for dom in ("format", "concept_suppress", "early_exit"):
+                anc_items.extend(suite_anc[dom][: (2 if args.smoke else 4)])
+            base_m = model.get_base_model() if hasattr(model, "get_base_model") else model
+            layers_m = base_m.model.layers
+
+            @torch.no_grad()
+            def _cap_ref_single(seq_ids: List[int]) -> torch.Tensor:
+                cap_r: Dict[int, torch.Tensor] = {}
+                hdls_r = []
+                for L, hs in by_layer.items():
+                    h_t = torch.tensor(hs, dtype=torch.long)
+                    def _pre(_m, inp, ly=L, ht=h_t):
+                        x = inp[0][0, -1, :].detach().float().view(n_heads, head_dim)
+                        cap_r[ly] = x[ht.to(x.device), :].cpu()
+                    hdls_r.append(layers_m[L].self_attn.o_proj.register_forward_pre_hook(_pre))
+                try:
+                    model(input_ids=torch.tensor([seq_ids], dtype=torch.long, device=model.device), use_cache=False)
+                finally:
+                    for h in hdls_r:
+                        h.remove()
+                return torch.cat([cap_r[L] for L in sorted(by_layer.keys())], dim=0)  # [|S|, D]
+
+            anc_pairs = []
+            with torch.no_grad(), model.disable_adapter():
+                for it_a in anc_items:
+                    zr = _cap_ref_single(it_a["ids_rule"])
+                    zc = _cap_ref_single(it_a["ids_ctrl"])
+                    anc_pairs.append({"ids_rule": it_a["ids_rule"], "ids_ctrl": it_a["ids_ctrl"], "ref_zr": zr, "ref_dz": zr - zc})
+            ref_dz_ms = float(torch.stack([p["ref_dz"] for p in anc_pairs]).pow(2).mean().item())
+            ref_zr_ms = float(torch.stack([p["ref_zr"] for p in anc_pairs]).pow(2).mean().item())
+            head_anchor_cfg = {
+                "pairs": anc_pairs,
+                "by_layer": by_layer,
+                "n_heads": n_heads,
+                "head_dim": head_dim,
+                "ref_dz_ms": ref_dz_ms,
+                "ref_zr_ms": ref_zr_ms,
+            }
+            log(f"[Surgical RLVR] Built contrastive head-activation anchor ({len(anc_pairs)} pairs, ref_dz_ms={ref_dz_ms:.4f}, ref_zr_ms={ref_zr_ms:.4f})")
+
     if args.arm in ("mctrl_comp_reg", "rand_matched_reg"):
         assert args.mctrl_npz and os.path.exists(args.mctrl_npz), f"Missing required --mctrl-npz: {args.mctrl_npz}"
         zc = np.load(args.mctrl_npz)
@@ -586,7 +726,8 @@ def run_rl_job(args):
         dump({"history": history}, hist_ckpt_path)
         log(f"[Step 0] {ev0}")
 
-    cfg = GRPOConfig(
+    import inspect as _inspect
+    _grpo_kw = dict(
         output_dir=f"{args.out}/ckpt_{args.mode}_{args.model}_{args.arm}_s{args.seed}{tag}",
         max_steps=args.steps,
         per_device_train_batch_size=(2 if args.smoke else 4),
@@ -610,6 +751,8 @@ def run_rl_job(args):
         vllm_gpu_memory_utilization=0.30,
         report_to="none",
     )
+    _valid_p = set(_inspect.signature(GRPOConfig.__init__).parameters)
+    cfg = GRPOConfig(**{k: v for k, v in _grpo_kw.items() if k in _valid_p})
 
     trainer = CustomSection3GRPOTrainer(
         model=model,
@@ -626,10 +769,11 @@ def run_rl_job(args):
         ref_probe_h_cpu=ref_probe_h_cpu,
         ref_norm2=ref_norm2,
         probe_enc_cpu=probe_enc_cpu,
-        reg_lam=(args.lam if args.arm in ("mctrl_comp_reg", "rand_matched_reg", "behav_tf_reg") else 0.0),
+        reg_lam=(args.lam if args.arm in ("mctrl_comp_reg", "rand_matched_reg", "behav_tf_reg", "head_act_anchor", "head_act_anchor_plus_freeze") else 0.0),
         cal_weight=(0.4 if args.arm in ("cal_loss", "ctrl_cal_loss") else 0.0),
         behav_enc_cpu=behav_enc_cpu,
         ref_behav_lp_cpu=ref_behav_lp_cpu,
+        head_anchor_cfg=head_anchor_cfg,
         log_history=history,
         prompt_to_answer=prompt_to_answer,
         history_path=hist_ckpt_path,
@@ -648,7 +792,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["gate", "exp7", "exp8"], required=True)
     ap.add_argument("--model", default="qwen3-8b")
-    ap.add_argument("--arm", default="std_grpo", choices=["std_grpo", "completion_kl", "mctrl_comp_reg", "rand_matched_reg", "behav_tf_reg", "mixed_ctrl_reward", "ctrl_only", "cal_loss", "ctrl_cal_loss"])
+    ap.add_argument("--arm", default="std_grpo", choices=[
+        "std_grpo", "completion_kl", "mctrl_comp_reg", "rand_matched_reg", "behav_tf_reg",
+        "mixed_ctrl_reward", "ctrl_only", "cal_loss", "ctrl_cal_loss",
+        "freeze_heads_weights", "head_act_anchor", "head_act_anchor_plus_freeze",
+    ])
+    ap.add_argument("--sel-json", default="", help="Selectivity JSON supplying head sets for surgical RLVR arms")
+    ap.add_argument("--head-set", default="selective_ratio_32", choices=["selective_ratio_32", "selective_32", "importance_matched_32", "general_32", "raw_32"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--lam", type=float, default=0.3)
     ap.add_argument("--lr", type=float, default=3.5e-5)

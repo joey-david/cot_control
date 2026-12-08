@@ -554,10 +554,16 @@ def build_compliance_edited_trace(
 
 
 def _crop_dynamic_cache(past_kv: DynamicCache, keep_len: int) -> DynamicCache:
-    """Clone and crop a DynamicCache to `keep_len` sequence tokens safely in transformers 4.55."""
+    """Clone and crop a DynamicCache to `keep_len` sequence tokens safely in transformers 4.x & 5.x."""
     c = DynamicCache()
-    for li in range(len(past_kv)):
-        k, v = past_kv[li]
+    n_layers = len(past_kv.layers) if hasattr(past_kv, "layers") else (len(past_kv.key_cache) if hasattr(past_kv, "key_cache") else len(past_kv))
+    for li in range(n_layers):
+        if hasattr(past_kv, "layers"):
+            k, v = past_kv.layers[li].keys, past_kv.layers[li].values
+        elif hasattr(past_kv, "key_cache"):
+            k, v = past_kv.key_cache[li], past_kv.value_cache[li]
+        else:
+            k, v = past_kv[li]
         c.update(k[:, :, :keep_len, :].clone(), v[:, :, :keep_len, :].clone(), li)
     return c
 

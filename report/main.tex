@@ -59,10 +59,11 @@ variance across four Qwen3 sizes).
 \arr{} Furthermore, changes in this subspace after RL-based compression are largely attributable to changes in the generated text rather than the weights.
 
 % >>> ADDITION (Dec 2026) >>>
-\arr{} RLVR does not erode CoT control uniformly: easy-problem RLVR amplifies every non-task context we test, while hard-problem RLVR erodes format rules—most reliably rules written inside \texttt{<think>} (Figs.~\ref{fig:intrace}--\ref{fig:regime}, Section~\ref{sec:results}).
+\arr{} RLVR does not erode CoT control uniformly (as is known by literature), easy-problem RLVR amplifies context following, while hard-problem RLVR erodes format rules (most reliably rules written inside \texttt{<think>}) (Figs.~\ref{fig:intrace}--\ref{fig:regime}, Section~\ref{sec:results}).
 
-\arr{} Context control runs through a three-way late-layer gate ($h \times K \times V$): steering late-layer attention to a rule or hint turns compliance on/off across scales (8B, 32B), separates mentioning a hint from following it, and restores control at inference without training (Figs.~\ref{fig:lever}, \ref{fig:hint}, \ref{fig:routing}).
-% <<< END ADDITION <<<
+\arr{} Context control apparently runs through a three-way late-layer gate ($h \times K \times V$): steering late-layer attention to a rule or hint turns compliance on/off across scales (8B, 32B), separates mentioning a hint from following it, and restores control at inference without training (Figs.~\ref{fig:lever}, \ref{fig:hint}, \ref{fig:routing}).
+
+\arr{} Identifying fixed per-model meta-cognition/compliance heads, esp relevant in CoT. \todo{check if they RLVR explicitly weakens them, if so, check if freezing them is a free lunch for controllability}
 
 \end{abstract}
 
@@ -80,22 +81,24 @@ split CoT into sentences on GSM8K and MATH-500, then extract residual stream upd
 of problems. Across Qwen3-0.6B, 1.7B, 4B and 8B, this captures 46--51\% of held-out variance (vs. 0.4--1.7\% for random subspaces) (to be expected, duh).
 
 % >>> ADDITION (Dec 2026 — prose-whitened CoT route) >>>
-\arr{} Plain PCA against random directions is too weak a test: ordinary non-reasoning prose already packs $60$--$81\%$ of its sentence updates into 16 dimensions.
-To isolate what is \emph{specific to reasoning}, we fit 16 directions that maximize the ratio of CoT sentence variance to ordinary prose variance (generalized eigenvectors on a strict 50/50 problem split, Fig.~\ref{fig:routes}).
-On held-out problems across four \texttt{Qwen3} sizes and \texttt{OLMo-3-7B-Think}, these 16 reasoning-specific directions capture $25$--$34\%$ of CoT variance while capturing under $0.4\%$ of prose variance ($123$--$411\times$ enrichment; $80$--$273\times$ when fit on GSM8K and tested on MATH-500).
+\arr{} Obviously, even ordinary non-reasoning prose already packs $60$--$81\%$ of its sentence updates into 16 dimensions.
+So we want to isolate what is \emph{specific to reasoning}, we fit 16 directions that maximize the ratio of CoT sentence variance to ordinary prose variance (generalized eigenvectors on a strict 50/50 problem split, see Fig.~\ref{fig:routes}).
+
+
+On held-out problems across four \texttt{Qwen3} sizes and \texttt{OLMo-3-7B-Think}, these 16 reasoning-specific directions capture $25$--$34\%$ of CoT variance while capturing under $0.4\%$ of prose variance (e.g. $123$--$411\times$ enrichment; $80$--$273\times$ when fit on GSM8K and tested on MATH-500).
 Stripping out generic prose also sharpens the first semantic axis separating checking/backtracking from arithmetic (held-out AUROC rises up to $+20$~pp, reaching $0.76$--$0.82$), and removing these 16 directions mid-layer disrupts math reasoning $1.7$--$5.2\times$ harder than prose, whereas removing the top 16 prose directions does the opposite.
-% <<< END ADDITION <<<
 
 \begin{figure}[!ht]
     \centering
     \includegraphics[width=\linewidth]{figures/fig1_routes.pdf}
     \caption{\textbf{Isolating the reasoning-specific CoT route from ordinary prose} (strict 50/50 held-out split across four \texttt{Qwen3} sizes and \texttt{OLMo-3-7B-Think}).
-    (a)~Ratio of held-out CoT variance to prose variance: plain prose PCA sits far below $1\times$, raw CoT PCA reaches $8$--$21\times$, and prose-whitened CoT directions reach $123$--$411\times$.
-    (b)~Separating checking/backtracking sentences from arithmetic along axis~1 improves cleanly once prose variance is removed.
+    (a)~Ratio of held-out CoT variance to prose variance
+    (b)~Separating checking/backtracking sentences from arithmetic along axis~1 improves cleanly once prose variance is removed (\todo{Except on Qwen3-4B?}.
     (c)~Projecting out each 16-D subspace at the middle layer yields a causal double dissociation: removing prose directions hurts prose ($0.2$--$0.6\times$), while removing reasoning-specific directions hurts math CoT ($1.7$--$5.2\times$).}
     \label{fig:routes}
 \end{figure}
 
+Kind of obvious experimentally but good start in isolating reasoning-specific subspace?
 
 %% ============================================================
 \section{Route geometry: weights vs. text}
@@ -127,7 +130,7 @@ compressed respectively.
 \end{center}
 
 \arr{} Changing the text alone substantially changes the route;
-changing the weights at fixed text does so much less. [Need to control for the distribution of sentences when comparing reasoning geometry across checkpoints.]
+changing the weights at fixed text does so much less. \todo{control for the distribution of sentences when comparing reasoning geometry across checkpoints.}
 
 \begin{figure}[!ht]
     \centering
@@ -182,7 +185,7 @@ suppression and strategy switching. Patch (b) into (a) at the
 across tasks?}
 
 \Answer[fig:lever,fig:intrace]{Prompt format rules and factual overrides share a late-layer three-way gate ($h \times K \times V$).
-However, rules written inside the \texttt{<think>} block act through a separate route. Artificially doubling attention to the rule alone (\texttt{K}) doesn't really change anything, it seems that the mid-layer residual $h$ (rule presence) must meet the rule's keys $K$ and values $V$ ("super-additivity"). Most interesting: \textbf{On \texttt{Qwen3-8B} and \texttt{32B}, adding a small late-layer attention bias ($\beta{=}+2$ or $-4$) on the rule span consistently "switches" compliance on or off.}}
+BUT rules written inside the \texttt{<think>} block act through a separate route. Artificially doubling attention to the rule alone (\texttt{K}) doesn't really change anything, it seems that the mid-layer residual $h$ (rule presence) must meet the rule's keys $K$ and values $V$ ("super-additivity"). Still, \textbf{on \texttt{Qwen3-8B} and \texttt{32B}, adding a small late-layer attention bias ($\beta{=}+2$ or $-4$) on the rule span consistently "switches" compliance on or off.}}
 \begin{figure}[H]
     \centering
     \includegraphics[width=\linewidth]{figures/fig7_sec03c_attention_lever.pdf}
@@ -194,17 +197,15 @@ However, rules written inside the \texttt{<think>} block act through a separate 
     \label{fig:lever}
 \end{figure}
 
-% >>> ADDITION (Dec 2026 — control-selective heads across 7B/8B/32B) >>>
 \Answer[fig:circuit_decomp,fig:circuit_transfer]{Yes: we isolate a \textbf{fixed set of 32 self-control attention heads} in \texttt{Qwen3-8B}, \texttt{Olmo-3-7B-Think}, and \texttt{Qwen3-32B} that sit quieter than average during normal math and prose, yet drive CoT rule-following with almost no collateral damage to ordinary reasoning.
-Comparing each head against its usual impact separates two distinct systems: CoT self-control (formatting, hiding a forbidden concept, resisting a wrong hint, stopping early) runs through these quiet control-selective heads, whereas overriding a memorized fact runs through general reasoning heads.
-Tracking the exact same 32 heads across \texttt{OLMo-3} training shows they already exist in the pretrained Base model, grow much stronger under instruction tuning, and are then turned back down by RLVR.
-They are still task-typed rather than one universal switch: boosting one fixed 32-head set nails formatting without hurting accuracy, while hiding a forbidden concept still works best with task-specific heads.}
+Comparing against the heads' pre-RLVR impacts, we identify two distinct systems: CoT self-control (formatting, hiding a forbidden concept, resisting a wrong hint, stopping early) runs through these quiet control-selective heads, whereas overriding a memorized fact runs through general reasoning heads.
+Tracking the exact same 32 heads across \textbf{\texttt{OLMo-3} training shows they already exist in the pretrained Base model, grow much stronger under instruction tuning, and are then turned back down by RLVR}.}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\linewidth]{figures/fig8_stage1_circuit_decomp.pdf}
-    \caption{\textbf{Isolating fixed self-control attention heads relative to usual reasoning impact} (\texttt{Qwen3-8B}, \texttt{Olmo-3-7B-Think}, and \texttt{Qwen3-32B}; prompts in Appendix~\ref{app:five_domain}).
-    (a--c)~Every attention head plotted by its usual importance in normal math and prose ($x$-axis) versus its importance on five control tasks ($y$-axis). Ranking heads by their control-to-normal ratio isolates 32 fixed heads ($0.8$--$3.1\%$ of all heads, blue) that sit below average in normal reasoning ($I_{\mathrm{base}}=0.60$--$0.76$) yet jump $10$--$25\times$ on control rules.
+    \caption{\textbf{Isolating fixed self-control attention heads relative to usual reasoning impact}.
+    (a--c)~Ranking heads by their control-to-normal ratio isolates 32 fixed heads ($0.8$--$3.1\%$ of all heads, blue) that sit below average in normal reasoning ($I_{\mathrm{base}}=0.60$--$0.76$) yet jump $10$--$25\times$ on control rules.
     (d,~e)~Causal double dissociation on strictly unseen items ($N{=}48$ per task): the 32 control-selective heads recover $29$--$39\%$ of the full control effect (beating layer- and importance-matched controls, general heads, and random heads), while ablating them causes $83$--$645\times$ less disruption to held-out math than ablating the raw top-32 heads.
     (f)~Per-task breakdown across all three models: CoT self-control tasks rely on the control-selective heads, whereas factual context override runs through general reasoning heads.}
     \label{fig:circuit_decomp}
@@ -357,7 +358,7 @@ Swapping \texttt{OLMo-3} weights and reasoning traces shows that mid-thought pre
 \end{figure}
 % <<< END ADDITION <<<
 
-\Hypothesis{this is most of all a consequence of high-dimensional representations of data prediction. The same weight-signal which teaches the model to act a certain way ``leaks'' into generations and self-perception of the model that asks it to predict how it outputs, as the model represents it to act along it.}
+\Hypothesis{this is likely a consequence of high-dimensional representations of data prediction. The same weight-signal which teaches the model to act a certain way ``leaks'' into generations and self-perception of the model.}
 
 \topic{Emergence during training}
 \Question{How does meta-awareness emerge in training, exactly? If in pretraining, how?}
@@ -379,10 +380,12 @@ However, reflection is not necessarily awareness of generation as a process.
 \Question{Is the loss of metacognition under RLVR necessary for
 reasoning performance, or just a byproduct of distribution sharpening?
 Can we induce more general metacognition than exists after SFT?}
-% >>> ADDITION (Dec 2026 — honest Pareto trade-off) >>>
-\Answer[fig:routing,fig:pareto,fig:regime]{There is a \textbf{real trade-off between control and accuracy—no single setting is free across all tasks and models}—though targeted steering softens the cost dramatically.
-Intervening only when a rule violation is about to happen (hazard gating, firing on $<4\%$ of tokens) or steering only 32 causal heads beats boosting all late heads on both \texttt{Qwen3} and \texttt{OLMo-3}; on formatting, a moderate push can even raise accuracy by curbing overthinking.
-Still, pushing harder hits a sharp collapse cliff on \texttt{Qwen3-8B}, raw attention boosting fails on \texttt{OLMo-3-32B-Think} (whose control heads look away from the prompt span), and adding a training-time preservation penalty mainly works by keeping weights closer to initialization, trading math accuracy for modest control gains.}
+
+
+\Answer[fig:routing,fig:pareto,fig:regime]{There is a \textbf{trade-off between control and accuracy — no free lunch} but targeted steering softens the cost dramatically (even sometimes boosting.
+
+BUT Intervening only when a rule violation is about to happen (hazard gating, firing on $<4\%$ of tokens) or steering only 32 causal heads beats boosting all late heads on both \texttt{Qwen3} and \texttt{OLMo-3}; on formatting, a moderate push can even raise accuracy by curbing overthinking (as seen in Fig \ref{fig:circuit_transfer}). 
+Still, pushing harder hits a sharp collapse cliff on \texttt{Qwen3-8B}, raw attention boosting fails on \texttt{OLMo-3-32B-Think} (whose control heads look away from the prompt span \todo{understand why and see if there's a fix - more interestingly, are there CoT-specific heads? Is there a modal switch of heads for CoT?}), and adding a training-time preservation penalty mainly works by keeping weights closer to initialization, trading math accuracy for modest control gains. \todo{separate the negative effects of forcing models to follow a constraint from simply restoring capacity for controllability, e.g. via token masking?}}
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.92\linewidth]{figures/fig10_sec04_routing.pdf}
@@ -391,7 +394,7 @@ Still, pushing harder hits a sharp collapse cliff on \texttt{Qwen3-8B}, raw atte
     (b)~Math accuracy trade-off on unconstrained and rule-constrained evaluations (lowercase \texttt{</think>} closure drops $76\%\to 61\%$).}
     \label{fig:routing}
 \end{figure}
-% <<< END ADDITION <<<
+
 
 \Hypothesis{If metacognition is domain-general, training/steering a general enough representation of it
 on one task should improve it on other, unrelated tasks.}
@@ -654,6 +657,7 @@ On \texttt{OLMo-3}, we cross-evaluate both \texttt{Instruct} and \texttt{Think} 
 % <<< END ADDITION <<<
 
 \end{document}
+
 
 
 
