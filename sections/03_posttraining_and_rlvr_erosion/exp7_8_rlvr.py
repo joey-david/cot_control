@@ -787,7 +787,12 @@ def run_rl_job(args):
     )
     trainer_box["trainer"] = trainer
     trainer.add_callback(PeriodicEvalCallback(trainer, eval_every=(2 if args.smoke else args.save_steps), gen_every=(2 if args.smoke else max(args.save_steps, 50))))
-    trainer.train(resume_from_checkpoint=(args.resume_from if args.resume_from else None))
+    resume = args.resume_from or None
+    if resume == "last":  # chained jobs: continue from the newest checkpoint, or start fresh if none yet
+        from transformers.trainer_utils import get_last_checkpoint
+        resume = get_last_checkpoint(cfg.output_dir) if os.path.isdir(cfg.output_dir) else None
+        log(f"Resuming from {resume}")
+    trainer.train(resume_from_checkpoint=resume)
 
     out_path = f"{args.out}/{args.mode}_{args.model}_{args.arm}_s{args.seed}{tag}.json"
     dump({"git_hash": get_git_hash(), "mode": args.mode, "model": args.model, "arm": args.arm, "seed": args.seed, "lr": args.lr, "lam": args.lam, "reg_layer_mode": args.reg_layer_mode, "tag": tag, "max_comp_len": args.max_comp_len, "num_gen": args.num_gen, "history": history}, out_path)
@@ -820,7 +825,7 @@ def main():
     ap.add_argument("--exp1a-dir", default="results/exp1a_rebuild")
     ap.add_argument("--mctrl-npz", default="")
     ap.add_argument("--out", default="results/exp78_rebuild")
-    ap.add_argument("--resume-from", default="")
+    ap.add_argument("--resume-from", default="", help="checkpoint path, or 'last' for the newest in the output dir")
     ap.add_argument("--use-vllm", action="store_true")
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
