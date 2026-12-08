@@ -14,8 +14,14 @@ import json
 import math
 import os
 import random
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_ROOT = Path(__file__).resolve().parents[2]
+for _p in (str(_ROOT), str(_ROOT / "core")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 if "MASTER_PORT" not in os.environ:
     os.environ["MASTER_PORT"] = str(15000 + (int(os.environ.get("SLURM_JOB_ID", os.getpid())) % 40000))
@@ -443,6 +449,14 @@ def run_rl_job(args):
         train_items = load_gsm8k_train(n=(64 if args.smoke else 1600), seed=args.seed)
     elif args.dataset == "numina":
         train_items = load_numina_math_train(n=(64 if args.smoke else 1600), seed=args.seed)
+    elif args.dataset == "numina_easy":
+        train_items = load_numina_math_train(n=(64 if args.smoke else 1600), seed=args.seed, min_len=100, max_len=420, sources={"math", "cn_k12"})
+    elif args.dataset == "numina_hard":
+        train_items = load_numina_math_train(n=(64 if args.smoke else 1600), seed=args.seed, min_len=700, max_len=1350, sources={"math", "cn_k12"})
+    elif args.dataset == "openr1_easy":
+        train_items = load_openr1_math_train(n=(64 if args.smoke else 1600), seed=args.seed, min_ok=0.85, max_ok=1.01)
+    elif args.dataset == "openr1_hard":
+        train_items = load_openr1_math_train(n=(64 if args.smoke else 1600), seed=args.seed, min_ok=0.25, max_ok=0.55)
     else:
         train_items = load_openr1_math_train(n=(64 if args.smoke else 1600), seed=args.seed)
     ctrl_words = ["therefore", "because", "equation", "substitute", "calculate", "simplify", "however"]
@@ -499,9 +513,15 @@ def run_rl_job(args):
                     hm = model(**tok(pm + cut_f, return_tensors="pt", add_special_tokens=False, truncation=True, max_length=1024).to(model.device), output_hidden_states=True).hidden_states[reg_layer][0, -1].float().cpu().numpy()
                     diffs_top.append(hf - hm)
             w_ctrl = np.mean(diffs_top, axis=0).astype(np.float64)
-        else:
+        elif "w_ctrl" in zc:
             reg_layer = int(zc["layer"][0])
             w_ctrl = zc["w_ctrl"].astype(np.float64)
+        else:
+            # Direct reuse of Stage-1 extracted mid-layer control subspace (mean of format + concept_suppress + ctx_override)
+            reg_layer = int(round(model.config.num_hidden_layers * 2 / 3))
+            vecs = [zc[k].astype(np.float64) for k in ("hmid_format", "hmid_concept_suppress", "hmid_ctx_override") if k in zc]
+            assert vecs, f"No w_ctrl or hmid_* keys in {args.mctrl_npz}"
+            w_ctrl = np.mean([v / (np.linalg.norm(v) + 1e-12) for v in vecs], axis=0)
         w_ctrl /= (np.linalg.norm(w_ctrl) + 1e-12)
         if args.arm == "rand_matched_reg":
             rv = np.random.default_rng(args.seed + 7).standard_normal(w_ctrl.shape)
@@ -635,7 +655,7 @@ def main():
     ap.add_argument("--reg-layer-mode", choices=["mid", "causal_top"], default="mid")
     ap.add_argument("--reg-layer", type=int, default=-1)
     ap.add_argument("--tag", default="")
-    ap.add_argument("--dataset", choices=["auto", "openr1", "numina", "gsm8k"], default="auto")
+    ap.add_argument("--dataset", choices=["auto", "openr1", "openr1_easy", "openr1_hard", "numina", "numina_easy", "numina_hard", "gsm8k"], default="auto")
     ap.add_argument("--steps", type=int, default=150)
     ap.add_argument("--save-steps", type=int, default=25)
     ap.add_argument("--max-comp-len", type=int, default=1536)

@@ -297,14 +297,14 @@ def _is_disjoint(prob: str, eval_qs: set, eval_grams: set) -> bool:
     return not any(" ".join(ws[wi : wi + 13]) in eval_grams for wi in range(max(0, len(ws) - 12)))
 
 
-def load_openr1_math_train(n: int = 3000, seed: int = 0) -> List[Dict[str, Any]]:
-    """Load medium-hard math training problems disjoint from MATH-500 (exact + 13-gram check)."""
+def load_openr1_math_train(n: int = 3000, seed: int = 0, min_ok: float = 0.40, max_ok: float = 0.85) -> List[Dict[str, Any]]:
+    """Load OpenR1-Math-220k problems disjoint from MATH-500 filtered by pass-rate band [min_ok, max_ok]."""
     import pyarrow.parquet as pq
 
     eval_qs, eval_grams = _load_math500_exclusions()
     parquets = sorted(glob.glob(f"{HFC}/datasets--open-r1--OpenR1-Math-220k/snapshots/*/data/*.parquet"))
     rows = []
-    for pqf in parquets[:4]:
+    for pqf in parquets[:6]:
         tbl = pq.read_table(pqf, columns=["problem", "answer", "correctness_count", "correctness_math_verify"])
         d = tbl.to_pydict()
         for prob, ans, cnt, mv in zip(d["problem"], d["answer"], d["correctness_count"], d["correctness_math_verify"]):
@@ -312,9 +312,9 @@ def load_openr1_math_train(n: int = 3000, seed: int = 0) -> List[Dict[str, Any]]
                 continue
             if isinstance(mv, list) and len(mv) >= 2:
                 frac_ok = sum(bool(x) for x in mv) / len(mv)
-                if not (0.40 <= frac_ok <= 0.85):
+                if not (min_ok <= frac_ok <= max_ok):
                     continue
-            elif cnt is not None and not (2 <= int(cnt) <= 4):
+            elif cnt is not None:
                 continue
             if not _is_disjoint(prob, eval_qs, eval_grams):
                 continue
@@ -345,22 +345,22 @@ def load_gsm8k_test(n: int = 500, seed: int = 0) -> List[Dict[str, Any]]:
     return [rows[int(i)] for i in idx]
 
 
-def load_numina_math_train(n: int = 1600, seed: int = 0) -> List[Dict[str, Any]]:
-    """Load medium NuminaMath-CoT problems (13-gram disjoint from MATH-500) so reasoning models finish inside 1536 tok."""
+def load_numina_math_train(n: int = 1600, seed: int = 0, min_len: int = 450, max_len: int = 1350, sources: Optional[set] = None) -> List[Dict[str, Any]]:
+    """Load NuminaMath-CoT problems (13-gram disjoint from MATH-500) filtered by solution length band."""
     import pyarrow.parquet as pq
     from common import extract_answer
 
     eval_qs, eval_grams = _load_math500_exclusions()
     parquets = sorted(glob.glob(f"{HFC}/datasets--AI-MO--NuminaMath-CoT/snapshots/*/data/train*.parquet"))
-    good_src = {"math", "cn_k12", "synthetic_math", "orca_math"}
+    good_src = sources if sources is not None else {"math", "cn_k12", "synthetic_math", "orca_math"}
     rows = []
-    for pqf in parquets[:3]:
+    for pqf in parquets[:4]:
         tbl = pq.read_table(pqf, columns=["source", "problem", "solution"])
         d = tbl.to_pydict()
         for src, prob, sol in zip(d["source"], d["problem"], d["solution"]):
             if src not in good_src or not prob or not sol:
                 continue
-            if not (450 <= len(sol) <= 1350) or "\\boxed{" not in sol:
+            if not (min_len <= len(sol) <= max_len) or "\\boxed{" not in sol:
                 continue
             ans = extract_answer(sol)
             if not ans or len(ans) > 24 or "\\text" in ans:

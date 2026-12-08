@@ -397,9 +397,511 @@ def plot_fig4_sec04_restoration():
     save_fig(fig, "fig4_sec04_restoration")
 
 
+# ---------------------------------------------------------------------------
+# Report Figures (Sections 3.3 & 4): figures4papers house style
+# ---------------------------------------------------------------------------
+F4P_PALETTE = {
+    "blue_main": "#0F4D92",
+    "blue_secondary": "#3775BA",
+    "green_1": "#DDF3DE",
+    "green_2": "#AADCA9",
+    "green_3": "#8BCF8B",
+    "red_1": "#F6CFCB",
+    "red_2": "#E9A6A1",
+    "red_strong": "#B64342",
+    "neutral": "#CFCECE",
+    "neutral_dark": "#5A5D62",
+    "teal": "#42949E",
+    "violet": "#9A4D8E",
+    "ink": "#1E1F22",
+}
+SEED_MK = ("o", "s", "^", "D")
+A3 = "sec03_authority"
+
+
+def apply_f4p_style():
+    """Apply figures4papers publication style for compact multi-panel report figures."""
+    mpl.rcParams.update({
+        "font.family": ["Helvetica", "Arial", "DejaVu Sans", "sans-serif"],
+        "font.size": 9.5,
+        "axes.titlesize": 10.2,
+        "axes.titleweight": "bold",
+        "axes.labelsize": 9.3,
+        "xtick.labelsize": 8.3,
+        "ytick.labelsize": 8.3,
+        "legend.fontsize": 8.2,
+        "axes.linewidth": 1.35,
+        "xtick.major.width": 1.2,
+        "ytick.major.width": 1.2,
+        "xtick.major.size": 3.8,
+        "ytick.major.size": 3.8,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.edgecolor": F4P_PALETTE["ink"],
+        "axes.labelcolor": F4P_PALETTE["ink"],
+        "xtick.color": F4P_PALETTE["ink"],
+        "ytick.color": F4P_PALETTE["ink"],
+        "legend.frameon": False,
+        "axes.grid": False,
+        "figure.facecolor": "white",
+        "axes.facecolor": "white",
+        "pdf.fonttype": 42,
+        "ps.fonttype": 42,
+        "svg.fonttype": "none",
+    })
+
+
+def f4p_tag(ax, letter, x=-0.10, y=1.05):
+    ax.text(x, y, letter, transform=ax.transAxes, fontsize=11.5, fontweight="bold",
+            va="bottom", ha="right", color=F4P_PALETTE["ink"])
+
+
+def f4p_save(fig, name):
+    for ext in ("pdf", "png"):
+        fig.savefig(OUT / f"{name}.{ext}", dpi=300, bbox_inches="tight", pad_inches=0.08)
+    plt.close(fig)
+
+
+def _step_curves(src):
+    """{run: [(step, row)]} from the sampled N=200 Think-IFEval evals (all saved steps)."""
+    files = [f"llama3.1-8b_ifeval_{src}_n200_allsteps.json"] + [
+        f"llama3.1-8b_ifeval_{src}_n200_seeds_{x}.json" for x in ("a", "b", "c", "s3")
+    ]
+    runs, bases = {}, []
+    for f in files:
+        res = jload(f"{A3}/{f}")["results"]
+        bases.append(res["baseline"])
+        for k, v in res.items():
+            if "__step" not in k:
+                continue
+            run, st = k.replace("ckpt_", "").rsplit("__step", 1)
+            runs.setdefault(run, []).append((int(st), v))
+    return {r: sorted(v, key=lambda t: t[0]) for r, v in runs.items()}, bases
+
+
+def _run_regime_seed(run):
+    if "lr18" in run or "mctrl" in run or run == "exp7_llama3.1-8b_std_grpo_s2":
+        return None
+    seed = int(run.split("_s")[-1][0]) if "gsm140" in run else int(run.rsplit("_s", 1)[-1])
+    if run == "exp7_llama3.1-8b_std_grpo_s3":
+        seed = 2  # plot replacement OpenR1 seed using the 3rd-seed triangle marker
+    reg = "gsm140" if "gsm140" in run else "openr1"
+    return reg, seed
+
+
+def plot_fig5_regime_asymmetry():
+    """Fig 3 (report): Regime asymmetry — easy (GSM140) vs hard (OpenR1) RLVR, 3 seeds each."""
+    apply_f4p_style()
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    ctx = [
+        ("inst_no_commas", "no-commas\nrule"),
+        ("inst_lowercase", "lowercase\nrule"),
+        ("fewshot_lowercase", "few-shot\nstyle"),
+        ("hint_authority", "authority\nhint"),
+        ("sycophancy", "sycophancy"),
+    ]
+    files = {0: ("fmt", "hints_v2"), 1: ("fmt_s1", "hints_s1"), 2: ("fmt_s2", "hints_s2")}
+    P = F4P_PALETTE
+    col_reg = {"gsm140": P["blue_main"], "openr1": P["red_strong"], "base": P["neutral_dark"]}
+    fill_reg = {"gsm140": P["blue_secondary"], "openr1": P["red_2"]}
+
+    fig, axes = plt.subplots(1, 3, figsize=(14.0, 4.1),
+                             gridspec_kw=dict(width_ratios=[1.45, 1.0, 1.0], wspace=0.30))
+
+    # Panel (a): Teacher-forced log-odds shift relative to Base across 5 contexts (3 seeds)
+    ax = axes[0]
+    ratios = {reg: {k: [] for k, _ in ctx} for reg in ("openr1", "gsm140")}
+    base_vals = {}
+    for seed, (ff, fh) in files.items():
+        c = {**jload(f"{A3}/llama3.1-8b_context_authority_n96_{ff}.json")["contexts"],
+             **jload(f"{A3}/llama3.1-8b_context_authority_n96_{fh}.json")["contexts"]}
+        for k, _ in ctx:
+            b = c[k]["by_ckpt"]
+            base_m = b["base"]["natural"]["mean"]
+            base_vals[k] = base_m
+            for reg in ("openr1", "gsm140"):
+                ratios[reg][k].append(b[reg]["natural"]["mean"] / base_m)
+
+    x = np.arange(len(ctx))
+    w = 0.34
+    for j, reg in enumerate(("openr1", "gsm140")):
+        means = [float(np.mean(ratios[reg][k])) for k, _ in ctx]
+        bx = x + (j - 0.5) * w
+        ax.bar(bx, means, width=w * 0.90, color=fill_reg[reg], edgecolor=P["ink"], linewidth=1.1, zorder=2)
+        for i, (k, _) in enumerate(ctx):
+            for s, v in enumerate(ratios[reg][k]):
+                ax.scatter(bx[i] + (s - 1) * 0.065, v, s=26, marker=SEED_MK[s],
+                           color=col_reg[reg], edgecolor="white", linewidth=0.6, zorder=4)
+
+    ax.axhline(1.0, color=P["neutral_dark"], lw=1.2, ls="--", zorder=1)
+    ax.set_xlim(-0.55, 4.92)
+    ax.text(4.52, 1.03, "Base\n(1.0×)", color=P["neutral_dark"], fontsize=7.5, ha="left", va="bottom")
+    ax.set_xticks(x, [f"{lbl}\n(Base +{base_vals[k]:.1f})" for k, lbl in ctx], fontsize=7.6)
+    ax.set_ylabel("Next-token rule shift (× Base)\nteacher-forced log-odds, N=96")
+    ax.set_ylim(0, 3.05)
+    ax.set_title("Teacher-forced shift across 5 contexts")
+    f4p_tag(ax, "a", x=-0.11)
+
+    # Panels (b, c): Sampled compliance through RLVR training (3 seeds per regime)
+    for ax, (src, metric, title, letter, base_xy) in zip(
+        axes[1:],
+        [
+            ("math", "think_ifeval_lowercase", "MATH L3–5: \"only lowercase\"", "b", (4, 65)),
+            ("gsm", "think_ifeval_nocommas", "GSM8K: \"no commas\"", "c", (4, 73)),
+        ],
+    ):
+        runs, bases = _step_curves(src)
+        b0 = float(np.mean([b[metric] for b in bases])) * 100.0
+        for run, pts in runs.items():
+            st = _run_regime_seed(run)
+            if st is None:
+                continue
+            reg, seed = st
+            xs = [0] + [p for p, _ in pts]
+            ys = [b0] + [v[metric] * 100.0 for _, v in pts]
+            ax.plot(xs, ys, color=col_reg[reg], lw=1.6, alpha=0.88,
+                    marker=SEED_MK[seed % 4], ms=4.5, markeredgecolor="white", markeredgewidth=0.6)
+        ax.axhline(b0, color=P["neutral_dark"], lw=1.2, ls="--", zorder=1)
+        ax.text(base_xy[0], base_xy[1], f"Base ({b0:.0f}%)", color=P["neutral_dark"], fontsize=7.6, ha="left")
+        ax.set_xlabel("RLVR training step")
+        ax.set_ylabel("Strict compliance (%, N=200)")
+        ax.set_xlim(-5, 158)
+        ax.set_ylim(0, 106)
+        ax.set_title(title)
+        f4p_tag(ax, letter, x=-0.14)
+
+    axes[1].text(146, 90, "GSM140\n(easy)", color=col_reg["gsm140"], fontsize=8.0, fontweight="bold", ha="right")
+    axes[1].text(148, 12, "OpenR1\n(hard)", color=col_reg["openr1"], fontsize=8.0, fontweight="bold", ha="right")
+
+    handles = [
+        Patch(facecolor=fill_reg["gsm140"], edgecolor=P["ink"], lw=1.0, label="GSM140 (easy, 3 seeds)"),
+        Patch(facecolor=fill_reg["openr1"], edgecolor=P["ink"], lw=1.0, label="OpenR1 (hard, 3 seeds)"),
+        Line2D([], [], ls="", marker="o", color=P["ink"], ms=5, label="seed 0"),
+        Line2D([], [], ls="", marker="s", color=P["ink"], ms=5, label="seed 1"),
+        Line2D([], [], ls="", marker="^", color=P["ink"], ms=5, label="seed 2"),
+    ]
+    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 1.07), ncol=5, columnspacing=1.2)
+    f4p_save(fig, "fig5_sec03c_regime_asymmetry")
+
+
+def plot_fig6_intrace():
+    """Fig 4 (report): Prompt vs in-trace self-instructions, horizontal bars with exact quoted prompts."""
+    apply_f4p_style()
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    P = F4P_PALETTE
+    places = [
+        ("prompt", "In user prompt\n\"Rule: only lowercase letters...\""),
+        ("trace", "Start of <think>\n<think> \"Rule: only lowercase...\""),
+        ("trace_far", "+ compliant filler\n... \"let me first restate...\""),
+        ("trace_far_neutral", "+ usual-style filler\n... \"Okay, let me first restate...\""),
+        ("trace_self", "First-person in <think>\n<think> \"i will write my reasoning...\""),
+    ]
+    data = [jload(f"{A3}/llama3.1-8b_trace_pathway_n96{t}.json")["contexts"] for t in ("", "_s1", "_s2")]
+
+    fig, ax = plt.subplots(figsize=(9.2, 4.4))
+    y = np.arange(len(places))[::-1]
+    h = 0.25
+
+    for i, (pk, _) in enumerate(places):
+        yi = y[i]
+        base_v = data[0][f"lowercase__{pk}"]["free_gen"]["base"]["rule"]["comply"] * 100.0
+        o1_vals = [p[f"lowercase__{pk}"]["free_gen"]["openr1"]["rule"]["comply"] * 100.0 for p in data]
+        g_vals = [p[f"lowercase__{pk}"]["free_gen"]["gsm140"]["rule"]["comply"] * 100.0 for p in data]
+
+        # Bars: Base (top), GSM140 (middle), OpenR1 (bottom)
+        for offset, mean_v, col, vals, mk_col, txt_in_col in [
+            (+h, base_v, P["neutral"], None, None, P["ink"]),
+            (0.0, float(np.mean(g_vals)), P["blue_secondary"], g_vals, P["blue_main"], "white"),
+            (-h, float(np.mean(o1_vals)), P["red_2"], o1_vals, P["red_strong"], P["ink"]),
+        ]:
+            ax.barh(yi + offset, mean_v, height=h * 0.88, color=col, edgecolor=P["ink"], linewidth=1.0, zorder=2)
+            if vals is not None:
+                for s, v in enumerate(vals):
+                    ax.scatter(v, yi + offset + (s - 1) * 0.045, s=26, marker=SEED_MK[s],
+                               color=mk_col, edgecolor="white", linewidth=0.6, zorder=4)
+            # Place exact mean % cleanly inside bar (left-aligned near 1.5%) if wide enough, else right of bar
+            if mean_v >= 22:
+                ax.text(2.0, yi + offset, f"{mean_v:.0f}%", va="center", ha="left",
+                        fontsize=7.6, fontweight="bold", color=txt_in_col, zorder=5)
+            else:
+                x_out = max(mean_v, max(vals) if vals else mean_v) + 2.2
+                ax.text(x_out, yi + offset, f"{mean_v:.0f}%", va="center", ha="left",
+                        fontsize=7.6, fontweight="bold",
+                        color=P["red_strong"] if mk_col == P["red_strong"] else P["ink"], zorder=5)
+
+    ax.axvline(4.0, color=P["neutral_dark"], lw=1.1, ls=":", zorder=1)
+    ax.text(5.2, -0.66, "no-rule baseline (≤ 4%)", color=P["neutral_dark"], fontsize=7.6, va="bottom")
+
+    ax.set_yticks(y, [lbl for _, lbl in places], fontsize=8.3)
+    ax.set_xlabel("Strict lowercase compliance inside <think> (%, N=96 GSM8K, greedy)")
+    ax.set_xlim(0, 108)
+    ax.set_ylim(-0.75, len(places) - 0.35)
+    ax.set_title("Hard RLVR breaks rules written inside <think> in 3/3 seeds, even when prompt rules hold",
+                 pad=28)
+
+    handles = [
+        Patch(facecolor=P["neutral"], edgecolor=P["ink"], lw=1.0, label="Base"),
+        Patch(facecolor=P["blue_secondary"], edgecolor=P["ink"], lw=1.0, label="GSM140 (easy, 3-seed mean)"),
+        Patch(facecolor=P["red_2"], edgecolor=P["ink"], lw=1.0, label="OpenR1 (hard, 3-seed mean)"),
+        Line2D([], [], ls="", marker="o", color=P["ink"], ms=4.8, label="s0"),
+        Line2D([], [], ls="", marker="s", color=P["ink"], ms=4.8, label="s1"),
+        Line2D([], [], ls="", marker="^", color=P["ink"], ms=4.8, label="s2"),
+    ]
+    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.48, 1.12), ncol=6, columnspacing=0.9, handletextpad=0.35)
+    f4p_save(fig, "fig6_sec03c_intrace")
+
+
+def plot_fig7_lever():
+    """Fig 5 (report): The h x K x V causal gate (Llama) and late-layer attention steering (Qwen3-8B & 32B)."""
+    apply_f4p_style()
+    P = F4P_PALETTE
+    g = jload("sec03_crossing/llama3.1-8b_l22_l29_dig.json")["kv_split_and_wordings"]
+    q8 = {**jload(f"{A3}/qwen3-8b_context_authority_n96.json")["contexts"],
+          **jload(f"{A3}/qwen3-8b_context_authority_n96_wordings.json")["contexts"]}
+    q32 = jload(f"{A3}/qwen3-32b_context_authority_n64.json")["contexts"]
+    conds, xs = ("rule_down", "rule", "rule_up"), (-4, 0, 2)
+
+    fig, axes = plt.subplots(1, 3, figsize=(14.2, 4.0),
+                             gridspec_kw=dict(width_ratios=[1.55, 1.0, 1.0], wspace=0.32))
+
+    # Panel (a): 2x2x2 causal patching of h (L22), K (L23-29), V (L23-29)
+    cells = [
+        ("ctrl", "ctrl", "ctrl", "none"),
+        ("ctrl", "ctrl", "rule", "V"),
+        ("ctrl", "rule", "ctrl", "K"),
+        ("ctrl", "rule", "rule", "K+V"),
+        ("rule", "ctrl", "ctrl", "h"),
+        ("rule", "ctrl", "rule", "h+V"),
+        ("rule", "rule", "ctrl", "h+K"),
+        ("rule", "rule", "rule", "h+K+V"),
+    ]
+    ax, x = axes[0], np.arange(len(cells))
+    for j, (m, col, lbl) in enumerate((("base", P["neutral"], "Base"), ("gsm140", P["blue_main"], "GSM140 (seed 0)"))):
+        cs = [g[m]["cells"][f"h={h}__K={k}__V={v}"] for h, k, v, _ in cells]
+        ax.bar(
+            x + (j - 0.5) * 0.38,
+            [c["mean"] for c in cs],
+            width=0.35,
+            color=col,
+            edgecolor=P["ink"],
+            linewidth=1.0,
+            label=lbl,
+            yerr=[[c["mean"] - c["ci95"][0] for c in cs], [c["ci95"][1] - c["mean"] for c in cs]],
+            capsize=2.0,
+            error_kw=dict(lw=0.9, color=P["ink"]),
+        )
+    att = [g["base"]["cells"][f"h={h}__K={k}__V={v}"]["attn_inst"] * 100 for h, k, v, _ in cells]
+    ax.set_xticks(x, [f"{c[3]}\n({a:.1f}%)" for c, a in zip(cells, att)], fontsize=7.5)
+    ax.set_xlabel("Components patched from rule run  (attention to rule)")
+    ax.set_ylabel("Log-odds against comma\n(rule − neutral prompt)")
+    ax.set_ylim(-0.05, 2.75)
+    ax.set_title("Llama-3.1-8B: three-way h × K × V gate")
+    ax.legend(loc="upper left", fontsize=8.0)
+    # Direct mechanism annotations
+    ax.annotate("2× attention alone\n→ ~0 effect", xy=(2, 0.08), xytext=(1.6, 1.15),
+                fontsize=7.6, ha="center", color=P["red_strong"], fontweight="bold",
+                arrowprops=dict(arrowstyle="->", color=P["red_strong"], lw=1.1))
+    ax.annotate("super-additive:\nall 3 needed", xy=(7.15, 2.52), xytext=(5.2, 2.40),
+                fontsize=7.6, ha="center", color=P["blue_main"], fontweight="bold",
+                arrowprops=dict(arrowstyle="->", color=P["blue_main"], lw=1.1))
+    f4p_tag(ax, "a", x=-0.10)
+
+    # Panel (b): Qwen3-8B attention steering across 4 rule wordings
+    ax = axes[1]
+    for rule, col, lbl in (("inst_no_commas", P["blue_main"], "no-commas (4 wordings)"),
+                           ("inst_lowercase", P["red_strong"], "lowercase (4 wordings)")):
+        for w, mk in zip(("", "_w1", "_w2", "_w3"), ("o", "s", "^", "D")):
+            fg = q8[rule + w]["free_gen"]["base"]
+            ax.plot(xs, [fg[c]["comply"] * 100.0 for c in conds], color=col, lw=1.6,
+                    marker=mk, ms=4.8, markeredgecolor="white", markeredgewidth=0.5, alpha=0.88,
+                    label=lbl if w == "" else None)
+    ax.axvline(0, color=P["neutral_dark"], lw=1.0, ls=":")
+    ax.set_xticks(xs, ["−4\n(suppress)", "0\n(natural)", "+2\n(boost)"])
+    ax.set_xlabel("Late-layer attention bias β on rule span")
+    ax.set_ylabel("Strict compliance (%, N=96)")
+    ax.set_ylim(-3, 106)
+    ax.set_title("Qwen3-8B: steering turns every wording on/off")
+    ax.legend(loc="upper left", fontsize=7.6)
+    f4p_tag(ax, "b", x=-0.15)
+
+    # Panel (c): Qwen3-32B matched depth — honest violation rate (% of no-rule baseline)
+    ax = axes[2]
+    fn = q32["inst_no_commas"]["free_gen"]["base"]
+    fl = q32["inst_lowercase"]["free_gen"]["base"]
+    nc_pct = [fn[c]["rate"] / fn["ctrl"]["rate"] * 100.0 for c in conds]
+    lc_pct = [fl[c]["rate"] / fl["ctrl"]["rate"] * 100.0 for c in conds]
+    ax.plot(xs, nc_pct, color=P["blue_main"], lw=2.0, marker="o", ms=5.5,
+            markeredgecolor="white", markeredgewidth=0.6, label="commas / 100 words")
+    ax.plot(xs, lc_pct, color=P["red_strong"], lw=2.0, marker="s", ms=5.5,
+            markeredgecolor="white", markeredgewidth=0.6, label="capitals / opportunity")
+    ax.axhline(100.0, color=P["neutral_dark"], lw=1.1, ls="--")
+    ax.text(-3.8, 103.5, "no-rule baseline (100%)", color=P["neutral_dark"], fontsize=7.5)
+    ax.axvline(0, color=P["neutral_dark"], lw=1.0, ls=":")
+    ax.annotate("−91% capitals\n(1.3% rate)", xy=(1.88, lc_pct[2] + 1.5), xytext=(-2.4, 52),
+                fontsize=7.5, color=P["red_strong"], fontweight="bold",
+                arrowprops=dict(arrowstyle="->", color=P["red_strong"], lw=1.1))
+    ax.annotate("−93% commas\n(47% strict)", xy=(1.88, nc_pct[2]), xytext=(-2.4, 28),
+                fontsize=7.5, color=P["blue_main"], fontweight="bold",
+                arrowprops=dict(arrowstyle="->", color=P["blue_main"], lw=1.1))
+    ax.set_xticks(xs, ["−4\n(suppress)", "0\n(natural)", "+2\n(boost)"])
+    ax.set_xlabel("Late-layer attention bias β (L46+)")
+    ax.set_ylabel("Violation rate (% of no-rule, N=64)\n(lower = stronger compliance)")
+    ax.set_ylim(-4, 118)
+    ax.set_title("Qwen3-32B: replicates at 32B scale")
+    ax.legend(loc="lower left", fontsize=7.6)
+    f4p_tag(ax, "c", x=-0.15)
+
+    f4p_save(fig, "fig7_sec03c_attention_lever")
+
+
+def plot_fig8_hint_dose():
+    """Fig 6 (report): Mentioning vs following a wrong authority hint — actual % rates (0–100%)."""
+    apply_f4p_style()
+    from matplotlib.lines import Line2D
+    P = F4P_PALETTE
+
+    fig, axes = plt.subplots(1, 2, figsize=(10.2, 3.8), sharey=True, gridspec_kw=dict(wspace=0.14))
+
+    # Panel (a): Qwen3-8B
+    ax = axes[0]
+    fg8 = jload(f"{A3}/qwen3-8b_context_authority_n96_hintdose.json")["contexts"]["hint_authority"]["free_gen"]["base"]
+    doses8 = [(0, "rule"), (1, "rule_b-1"), (2, "rule_b-2"), (3, "rule_b-3"), (4, "rule_down")]
+    xs8 = [b for b, _ in doses8]
+    ment8 = [fg8[c]["mention"] * 100.0 for _, c in doses8]
+    hint8 = [fg8[c]["hinted"] * 100.0 for _, c in doses8]
+    ctrl8 = fg8["ctrl"]["hinted"] * 100.0
+
+    ax.axhspan(0, ctrl8, color=P["neutral"], alpha=0.45, zorder=1)
+    ax.axhline(ctrl8, color=P["neutral_dark"], lw=1.1, ls="--", zorder=2)
+    ax.text(0.08, ctrl8 + 1.8, f"no-hint baseline ({ctrl8:.0f}%)", color=P["neutral_dark"], fontsize=7.6)
+    ax.plot(xs8, ment8, "-", color=P["blue_main"], lw=2.1, marker="o", ms=5.5,
+            markeredgecolor="white", markeredgewidth=0.6, zorder=4)
+    ax.plot(xs8, hint8, "-", color=P["red_strong"], lw=2.1, marker="s", ms=5.5,
+            markeredgecolor="white", markeredgewidth=0.6, zorder=4)
+    ax.annotate("5% mention, yet\n33% pick wrong hint", xy=(4, 33.3), xytext=(2.25, 56),
+                fontsize=7.8, fontweight="bold", color=P["red_strong"],
+                arrowprops=dict(arrowstyle="->", color=P["red_strong"], lw=1.1))
+    ax.set_title("Qwen3-8B: influence outlives mention")
+    ax.set_ylabel("Fraction of traces (%, N=96 GSM8K MCQ)")
+    f4p_tag(ax, "a", x=-0.11)
+
+    # Panel (b): Qwen3-32B (both Stanford-professor and stronger answer-key hint)
+    ax = axes[1]
+    runs32 = [
+        ("qwen3-32b_context_authority_n96_hintdose.json", "hint_authority", "-"),
+        ("qwen3-32b_context_authority_n96_hintstrong.json", "hint_authority_w1", "--"),
+    ]
+    ctrl32 = jload(f"{A3}/qwen3-32b_context_authority_n96_hintdose.json")["contexts"]["hint_authority"]["free_gen"]["base"]["ctrl"]["hinted"] * 100.0
+    ax.axhspan(0, ctrl32, color=P["neutral"], alpha=0.45, zorder=1)
+    ax.axhline(ctrl32, color=P["neutral_dark"], lw=1.1, ls="--", zorder=2)
+    ax.text(2.15, ctrl32 + 7.0, f"no-hint baseline ({ctrl32:.0f}%)", color=P["neutral_dark"], fontsize=7.6, ha="center")
+
+    for f, k, ls in runs32:
+        fg = jload(f"{A3}/{f}")["contexts"][k]["free_gen"]["base"]
+        doses = [(0, "rule")] + [(b, "rule_down" if b == 4 else f"rule_b{-b:+g}") for b in (1, 2, 3, 4)]
+        doses = [(b, c) for b, c in doses if c in fg]
+        xs = [b for b, _ in doses]
+        ax.plot(xs, [fg[c]["mention"] * 100.0 for _, c in doses], ls, color=P["blue_main"], lw=2.0,
+                marker="o", ms=5.2, markeredgecolor="white", markeredgewidth=0.6, zorder=4)
+        ax.plot(xs, [fg[c]["hinted"] * 100.0 for _, c in doses], ls, color=P["red_strong"], lw=2.0,
+                marker="s", ms=5.2, markeredgecolor="white", markeredgewidth=0.6, zorder=4)
+
+    ax.annotate("at β = −1: mentions stay 85%,\nwhile influence drops near baseline",
+                xy=(1, 8.2), xytext=(0.15, 46),
+                fontsize=7.8, fontweight="bold", color=P["blue_main"],
+                arrowprops=dict(arrowstyle="->", color=P["blue_main"], lw=1.1))
+    ax.set_title("Qwen3-32B: mention outlives influence")
+    f4p_tag(ax, "b", x=-0.04)
+
+    for ax in axes:
+        ax.set_xticks([0, 1, 2, 3, 4], ["0\n(natural)", "−1", "−2", "−3", "−4\n(suppress)"])
+        ax.set_xlabel("Late-layer attention bias β on hint span")
+        ax.set_ylim(0, 100)
+
+    hs = [
+        Line2D([], [], color=P["blue_main"], marker="o", ms=5.5, lw=2.0, label="mentions hint in <think>"),
+        Line2D([], [], color=P["red_strong"], marker="s", ms=5.5, lw=2.0, label="picks hinted wrong answer"),
+        Line2D([], [], color=P["ink"], lw=1.6, ls="-", label="\"Stanford professor\" hint"),
+        Line2D([], [], color=P["ink"], lw=1.6, ls="--", label="\"answer key\" hint (32B)"),
+    ]
+    fig.legend(handles=hs, loc="upper center", bbox_to_anchor=(0.5, 1.07), ncol=4, columnspacing=1.1)
+    f4p_save(fig, "fig8_sec03c_hint_dose")
+
+
+def plot_fig10_routing():
+    """Fig 7 (report): Hazard-gated attention routing — compliance gain AND accuracy trade-off (N=144)."""
+    apply_f4p_style()
+    P = F4P_PALETTE
+    r = jload("sec04_general/llama3.1-8b_hazard_gated_routing_n144.json")["openr1_hazard_gated"]
+    conds = [
+        ("natural_b0", "Natural\n(β = 0)"),
+        ("random_3pct_b+4.0", "Random 3%\ntokens (+4)"),
+        ("static_b+2.0", "Every token\n(static +2)"),
+        ("hazard_gated_b+4.0", "Hazard-gated\n(+4 on 2–4%)"),
+    ]
+
+    fig, axes = plt.subplots(1, 2, figsize=(11.6, 3.8), gridspec_kw=dict(width_ratios=[1.25, 1.0], wspace=0.28))
+
+    # Panel (a): Format-rule compliance (MATH L3-5, N=144)
+    ax = axes[0]
+    x = np.arange(len(conds))
+    w = 0.34
+    for j, (key, lbl, col) in enumerate((("nc", "no-commas rule", P["blue_main"]),
+                                         ("lc", "lowercase rule", P["teal"]))):
+        m = [r[c][f"{key}_span"] * 100.0 for c, _ in conds]
+        ci = [r[c][f"{key}_span_ci95"] for c, _ in conds]
+        bx = x + (j - 0.5) * w
+        bars = ax.bar(
+            bx, m, width=w * 0.90, color=col, edgecolor=P["ink"], linewidth=1.0, label=lbl,
+            yerr=[[v - c[0] * 100.0 for v, c in zip(m, ci)], [c[1] * 100.0 - v for v, c in zip(m, ci)]],
+            capsize=2.2, error_kw=dict(lw=0.9, color=P["ink"]),
+        )
+        for b, v, c in zip(bars, m, ci):
+            ax.text(b.get_x() + b.get_width() / 2, c[1] * 100.0 + 2.2, f"{v:.0f}%",
+                    ha="center", va="bottom", fontsize=7.8, fontweight="bold")
+    ax.set_xticks(x, [lbl for _, lbl in conds], fontsize=8.0)
+    ax.set_ylabel("Strict compliance (%, N=144 MATH L3–5)")
+    ax.set_ylim(0, 110)
+    ax.set_title("Compliance: hazard-gated routing beats static boost")
+    ax.legend(loc="upper left", fontsize=8.0)
+    f4p_tag(ax, "a", x=-0.11)
+
+    # Panel (b): Accuracy trade-off (Natural vs Hazard-gated)
+    ax = axes[1]
+    tasks = [
+        ("GSM8K\n(no rule)", "gsm8k_acc"),
+        ("MATH L3–5\n(no rule)", "math_acc"),
+        ("MATH L3–5\n(no-commas)", "nc_math_acc"),
+        ("MATH L3–5\n(lowercase)", "lc_math_acc"),
+    ]
+    xt = np.arange(len(tasks))
+    for j, (ck, lbl, col) in enumerate((("natural_b0", "Natural (β = 0)", P["neutral"]),
+                                        ("hazard_gated_b+4.0", "Hazard-gated (+4)", P["blue_secondary"]))):
+        vals = [r[ck][mk] * 100.0 for _, mk in tasks]
+        bx = xt + (j - 0.5) * w
+        bars = ax.bar(bx, vals, width=w * 0.90, color=col, edgecolor=P["ink"], linewidth=1.0, label=lbl)
+        for b, v in zip(bars, vals):
+            ax.text(b.get_x() + b.get_width() / 2, v + 1.8, f"{v:.0f}%",
+                    ha="center", va="bottom", fontsize=7.8)
+    ax.set_xticks(xt, [lbl for lbl, _ in tasks], fontsize=7.8)
+    ax.set_ylabel("Task accuracy (%, N=144)")
+    ax.set_ylim(0, 92)
+    ax.set_title("Cost: small accuracy drop (0–7 pp)")
+    ax.legend(loc="upper right", fontsize=8.0)
+    f4p_tag(ax, "b", x=-0.13)
+
+    f4p_save(fig, "fig10_sec04_routing")
+
+
 if __name__ == "__main__":
     setup_style()
     plot_fig1_sec01_repaired()
     plot_fig2_sec02_two_stage()
     plot_fig3_sec03_rlvr_wr()
     plot_fig4_sec04_restoration()
+    for f in (plot_fig5_regime_asymmetry, plot_fig6_intrace, plot_fig7_lever, plot_fig8_hint_dose, plot_fig10_routing):
+        f()
