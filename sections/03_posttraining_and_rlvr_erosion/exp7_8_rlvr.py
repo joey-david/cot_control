@@ -755,8 +755,10 @@ def run_rl_job(args):
         use_vllm=args.use_vllm,
         vllm_mode="colocate",
         vllm_gpu_memory_utilization=0.30,
+        vllm_max_model_length=max(4096, args.max_comp_len + 1024),
         report_to="none",
     )
+    torch.cuda.empty_cache()
     _valid_p = set(_inspect.signature(GRPOConfig.__init__).parameters)
     cfg = GRPOConfig(**{k: v for k, v in _grpo_kw.items() if k in _valid_p})
 
