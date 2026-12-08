@@ -35,7 +35,7 @@
 
 - [ ] **Branch 5 (P1 Audit): Fix eval caps, scorer, and labels**
   - [x] Fix `early_exit` scorer requiring `</think>` closure
-  - [ ] Rerun Qwen3-8B/32B steering at `>=2048` tokens with closure
-  - [ ] Relabel OLMo Instruct/Think as sibling branches, not lineage
-  - [ ] Rename universal heads to trace-style heads, report nulls
+  - [x] Rerun Qwen3-8B/32B steering at `>=2048` tokens with closure
+  - [x] Relabel OLMo Instruct/Think as sibling branches, not lineage
+  - [x] Rename universal heads to trace-style heads, report nulls
   - [ ] Re-run final headline JSONs from a clean git commit
