@@ -307,7 +307,9 @@ class CustomSection3GRPOTrainer(GRPOTrainer):
 
         # Verify vLLM colocate synced weights match HF forward logprobs cleanly
         if not self._sync_checked and self.state.global_step >= 1:
-            samp_lp = inputs.get("sampling_per_token_logps") or inputs.get("old_per_token_logps")
+            samp_lp = inputs.get("sampling_per_token_logps")
+            if samp_lp is None:
+                samp_lp = inputs.get("old_per_token_logps")
             with torch.no_grad():
                 if samp_lp is not None:
                     p_ids = inputs["prompt_ids"][:1]
