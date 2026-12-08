@@ -40,7 +40,7 @@ def render_region_prompt(tok, user_msg: str, model_key: str, region: str = "thin
         return p
 
     p = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-    if model_key in ("olmo3-7b-think", "olmo3-32b-think") or model_key.startswith("r1-") or model_key.startswith("qwq-"):
+    if model_key.startswith(("olmo3-7b-think", "olmo3-32b-think")) or model_key.startswith("r1-") or model_key.startswith("qwq-"):
         base = p if p.endswith("\n") else p + "\n"
         if "<think>" not in base[-24:]:
             base = base + "<think>\n"

@@ -30,6 +30,9 @@ MODELS = {
     "olmo3-7b-base": f"{DS}/allenai/Olmo-3-1025-7B",
     "olmo3-7b-inst": f"{DS}/allenai/Olmo-3-7B-Instruct",
     "olmo3-7b-think": f"{DS}/allenai/Olmo-3-7B-Think",
+    # Think-SFT -> Think-DPO -> Think lineage; not in the JZ store, downloaded to our scratch.
+    "olmo3-7b-think-sft": "/lustre/fsn1/projects/rech/tff/uul94gf/hf/models/allenai/Olmo-3-7B-Think-SFT",
+    "olmo3-7b-think-dpo": "/lustre/fsn1/projects/rech/tff/uul94gf/hf/models/allenai/Olmo-3-7B-Think-DPO",
     "olmo3-32b-think": f"{DS}/allenai/Olmo-3-32B-Think",
     "olmo3.1-32b-inst": f"{DS}/allenai/Olmo-3.1-32B-Instruct",
     "llama3.1-8b": f"{DS}/meta-llama/Llama-3.1-8B-Instruct",
@@ -82,7 +85,7 @@ def jl_read(path):
 def is_think_model(model_key):
     return (
         (model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst"))
-        or model_key in ("olmo3-7b-think", "olmo3-32b-think", "qwq-32b")
+        or model_key in ("olmo3-7b-think", "olmo3-7b-think-sft", "olmo3-7b-think-dpo", "olmo3-32b-think", "qwq-32b")
         or model_key.startswith("r1-")
     )
 
@@ -101,7 +104,7 @@ def build_prompt(tok, user_msg, model_key, system_msg="", thinking=True):
         return p
 
     p = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-    if model_key in ("olmo3-7b-think", "olmo3-32b-think") or model_key.startswith("r1-") or model_key.startswith("qwq-"):
+    if model_key.startswith(("olmo3-7b-think", "olmo3-32b-think")) or model_key.startswith("r1-") or model_key.startswith("qwq-"):
         # Template already ends with "<think>" or "<think>\n"
         if thinking:
             return p if p.endswith("\n") else p + "\n"
