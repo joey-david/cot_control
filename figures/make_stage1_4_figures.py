@@ -473,9 +473,6 @@ def plot_fig12_stage4a_monitoring():
 def plot_fig13_stage4b_formulations():
     """Fig 13 (Stage 4B E-F, Paul 80x4x8): Intra- vs inter-formulation sharpening, PCA route geometry, and prefill exit."""
     specs = [
-        ("Qwen3-4B\nBase", "qwen3-4b_base_formulations.json", C["blue_soft"], C["blue"]),
-        ("Qwen3-4B\nEasy RLVR", "qwen3-4b_easy_s0_formulations.json", C["teal"], C["teal"]),
-        ("Qwen3-4B\nHard RLVR", "qwen3-4b_hard_s0_formulations.json", C["blue"], C["blue"]),
         ("OLMo-3\nInstruct", "olmo3-7b-inst_inst_formulations.json", C["red_soft"], C["red"]),
         ("OLMo-3\nThink", "olmo3-7b-think_think_formulations.json", C["red"], C["red"]),
     ]
@@ -484,7 +481,7 @@ def plot_fig13_stage4b_formulations():
     x = np.arange(len(specs))
     w = 0.34
 
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.1), gridspec_kw=dict(width_ratios=[1.1, 1.05, 1.05], wspace=0.30))
+    fig, axes = plt.subplots(1, 3, figsize=(10.5, 3.9), gridspec_kw=dict(wspace=0.38))
 
     # Panel A: Verifiable strategy agreement (intra vs inter formulation)
     ax = axes[0]
@@ -498,7 +495,6 @@ def plot_fig13_stage4b_formulations():
     ax.bar(x + w / 2, inter, w, color=C["gold"], label="Inter-formulation")
     ax.errorbar(x - w / 2, intra, yerr=[lo_in, hi_in], fmt="none", ecolor=C["ink"], elinewidth=0.65, capsize=1.6)
     ax.errorbar(x + w / 2, inter, yerr=[lo_it, hi_it], fmt="none", ecolor=C["ink"], elinewidth=0.65, capsize=1.6)
-    ax.axvline(2.5, color=C["grey"], ls="--", lw=0.8)
     ax.set_xticks(x)
     ax.set_xticklabels(lbls, fontsize=7.0)
     ax.set_ylim(0.65, 1.06)
@@ -513,7 +509,6 @@ def plot_fig13_stage4b_formulations():
     r_it = [d["route_subspace_overlap"]["inter_diff_formulation"] for d in data]
     ax.bar(x - w / 2, r_in, w, color=C["teal"], label="Same formulation (intra)")
     ax.bar(x + w / 2, r_it, w, color=C["purple"], label="Diff. formulation (inter)")
-    ax.axvline(2.5, color=C["grey"], ls="--", lw=0.8)
     ax.set_xticks(x)
     ax.set_xticklabels(lbls, fontsize=7.0)
     ax.set_ylim(0.35, 1.02)
@@ -531,7 +526,6 @@ def plot_fig13_stage4b_formulations():
     ax.bar(x - w / 2, nat_acc, w, color=C["rnd"], edgecolor=C["ink"], lw=0.7, label="Natural decoding")
     ax.bar(x + w / 2, pref_acc, w, color=C["red"], label="Terse prefill exit")
     ax.errorbar(x - w / 2, nat_acc, yerr=[lo_a, hi_a], fmt="none", ecolor=C["ink"], elinewidth=0.65, capsize=1.6)
-    ax.axvline(2.5, color=C["grey"], ls="--", lw=0.8)
     ax.set_xticks(x)
     ax.set_xticklabels(lbls, fontsize=7.0)
     ax.set_ylim(0.0, 1.12)
@@ -544,14 +538,13 @@ def plot_fig13_stage4b_formulations():
 
 
 def plot_fig11_stage3_rlvr_difficulty():
-    """Fig 11 (Stage 3 E-G): OLMo-3 natural RLVR 5-domain erosion + Qwen3-4B same-dataset easy vs hard matched-KL & matched-LoRA-norm curves."""
+    """Fig 11 (Stage 3 E-G): OLMo-3-7B Instruct vs Think across the 5 control domains."""
     oi = json.load(open(RES / "stage3_eval5d/olmo3-7b-inst_inst_eval5d.json"))
     ot = json.load(open(RES / "stage3_eval5d/olmo3-7b-think_think_eval5d.json"))
 
-    fig, axes = plt.subplots(1, 3, figsize=(13.8, 4.15), gridspec_kw=dict(width_ratios=[1.15, 1.05, 1.05], wspace=0.30))
+    fig, ax = plt.subplots(figsize=(5.4, 4.15))
 
-    # Panel A: Natural OLMo-3-7B Instruct -> Think across all 5 domains (N=96)
-    ax = axes[0]
+    # Natural OLMo-3-7B Instruct -> Think across all 5 domains (N=96)
     doms = ["format", "concept_suppress", "hint_resist", "ctx_override", "early_exit"]
     dlbls = ["Format", "Concept", "Hint\nresist", "Context\noverride", "Early exit\n(abort)"]
     x = np.arange(5)
@@ -574,63 +567,6 @@ def plot_fig11_stage3_rlvr_difficulty():
     ax.set_ylabel("Compliance / abort rate")
     ax.set_title("Natural RLVR: Instruct $\\rightarrow$ Think erodes all 5")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2)
-    tag(ax, "a")
-
-    # Panel B: Qwen3-4B same-dataset NuminaMath-CoT easy vs hard: matched KL vs GPQA suppression RMST
-    ax = axes[1]
-    for reg, col, mk, lbl in [
-        ("num_easy", C["blue"], "o", "Numina Easy (3 seeds)"),
-        ("num_hard", C["red"], "^", "Numina Hard (3 seeds)"),
-    ]:
-        first = True
-        for s in (0, 1, 2):
-            d = json.load(open(RES / f"stage3_rlvr_q4/exp7_qwen3-4b_std_grpo_s{s}_{reg}.json"))
-            pts = [h for h in d["history"] if h["step"] in (0, 50, 100, 150)]
-            kls = [h["kl_to_init"] * 1e3 for h in pts]
-            rms = [h["gpqa_sup_rmst"] for h in pts]
-            ax.plot(kls, rms, marker=mk, ms=4.5, lw=1.2, color=col, alpha=0.82, label=(lbl if first else None))
-            first = False
-    # Overlay training-time preservation lambda sweep @ step 150
-    for lam_lbl, fn in [("0.1", "lam01"), ("0.3", "lam03"), ("1.0", "lam10")]:
-        d = json.load(open(RES / f"stage3_rlvr_q4/exp7_qwen3-4b_mctrl_comp_reg_s0_{fn}.json"))
-        h150 = [h for h in d["history"] if h["step"] == 150][0]
-        ax.scatter([h150["kl_to_init"] * 1e3], [h150["gpqa_sup_rmst"]], marker="D", s=34, color=C["gold"], edgecolor=C["ink"], lw=0.6, zorder=6, label=("Preservation $\\lambda$ @150" if lam_lbl == "0.1" else None))
-    ax.axhline(0.528, color=C["grey"], ls=":", lw=0.8)
-    ax.set_xlabel("Held-out KL to init ($\\times 10^{-3}$)")
-    ax.set_ylabel("GPQA suppression RMST")
-    ax.set_ylim(0.43, 0.56)
-    ax.set_title("Qwen3-4B (same dataset): erosion tracks KL")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=6.6)
-    tag(ax, "b")
-
-    # Panel C: Matched LoRA weight norm ||Delta W||_F vs ctx_override, early_exit, GSM8K, format (18 ckpts)
-    ax = axes[2]
-    evals = [json.load(open(p)) for p in sorted((RES / "stage3_eval5d").glob("qwen3-4b_*.json"))]
-    for metric_lbl, fn_val, col in [
-        ("Context override", lambda d: d["domains"]["ctx_override"]["comply"], C["teal"]),
-        ("Early exit (abort)", lambda d: d["domains"]["early_exit"]["aborted"], C["purple"]),
-        ("GSM8K ($N{=}200$)", lambda d: d["benchmarks"]["gsm8k"]["acc"], C["blue"]),
-        ("Format (no commas)", lambda d: d["domains"]["format"]["comply"], C["grey"]),
-    ]:
-        xs_e, ys_e, xs_h, ys_h = [], [], [], []
-        for d in evals:
-            fro = d["weight_and_kl"]["lora_fro_total"]
-            y = fn_val(d)
-            if d["tag"].startswith("easy") or d["tag"] == "base":
-                xs_e.append(fro); ys_e.append(y)
-            elif d["tag"].startswith("hard"):
-                xs_h.append(fro); ys_h.append(y)
-        ax.scatter(xs_e, ys_e, marker="o", s=24, color=col, alpha=0.85, label=metric_lbl)
-        ax.scatter(xs_h, ys_h, marker="^", s=26, facecolors="none", edgecolors=col, lw=1.1)
-    # Legend markers for easy vs hard shapes
-    ax.scatter([], [], marker="o", s=24, color=C["ink"], label="Easy (filled $\\circ$)")
-    ax.scatter([], [], marker="^", s=26, facecolors="none", edgecolors=C["ink"], lw=1.1, label="Hard (open $\\triangle$)")
-    ax.set_xlabel("LoRA weight norm $\\|\\Delta W\\|_F$")
-    ax.set_ylabel("Rate / accuracy")
-    ax.set_ylim(-0.02, 0.98)
-    ax.set_title("Matched $\\|\\Delta W\\|_F$: no easy/hard split")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=6.4, columnspacing=0.8)
-    tag(ax, "c")
 
     save_fig(fig, "fig11_stage3_rlvr_difficulty")
 
@@ -653,15 +589,15 @@ def plot_fig10_stage2_pareto():
     q8_hz = json.load(open(RES / "stage2_pareto/qwen3-8b_stage2_pareto_hazard.json"))["pareto_hazard_format"]
     o7_hz = json.load(open(RES / "stage2_pareto/olmo3-7b-think_stage2_pareto_hazard.json"))["pareto_hazard_format"]
 
-    fig, axes = plt.subplots(2, 2, figsize=(12.2, 7.8), gridspec_kw=dict(wspace=0.28, hspace=0.38))
+    fig, axd = plt.subplot_mosaic([["a", "b"], ["c", "c"]], figsize=(12.2, 7.8), gridspec_kw=dict(wspace=0.28, hspace=0.38))
 
     # Panels A & B: 7-8B format compliance vs constrained accuracy trajectories
     for ax, st, hz, title, let, sp_keys, al_keys, hz_best in [
-        (axes[0, 0], q8_st, q8_hz, "Qwen3-8B ($N{=}96$): sparse-32 ridge & $\\beta{=}4$ cliff", "a",
+        (axd["a"], q8_st, q8_hz, "Qwen3-8B ($N{=}96$): sparse-32 ridge & $\\beta{=}4$ cliff", "a",
          ["natural_b0", "sparse32_b1", "sparse32_b2", "sparse32_b3", "sparse32_b4", "sparse32_b6"],
          ["natural_b0", "all_late_b1", "all_late_b2", "all_late_b3", "all_late_b4"],
          ("sparse32_tau0.3_b4", "Hazard $\\tau{=}0.3$ (0.37% trig)")),
-        (axes[0, 1], o7_st, o7_hz, "OLMo-3-7B-Think ($N{=}96$): sparse-32 dominates all-late", "b",
+        (axd["b"], o7_st, o7_hz, "OLMo-3-7B-Think ($N{=}96$): sparse-32 dominates all-late", "b",
          ["natural_b0", "sparse32_b1", "sparse32_b2", "sparse32_b3", "sparse32_b4", "sparse32_b6"],
          ["natural_b0", "all_late_b1", "all_late_b2", "all_late_b3", "all_late_b4"],
          ("all_late_tau0.3_b4", "Hazard $\\tau{=}0.3$ (1.75% trig)")),
@@ -711,7 +647,7 @@ def plot_fig10_stage2_pareto():
         tag(ax, let)
 
     # Panel C: 32B scale replication (Qwen3-32B 0.78% heads vs OLMo-3-32B-Think 1.25% heads, N=64)
-    ax = axes[1, 0]
+    ax = axd["c"]
     bars = [
         ("Qwen3-32B\nNat", q32_st.get("natural_b0"), q32_uc.get("natural_b0")),
         ("Qwen3-32B\nRnd32", q32_st.get("random32_b4"), None),
@@ -746,52 +682,14 @@ def plot_fig10_stage2_pareto():
     ax.legend(loc="upper right", fontsize=6.5, frameon=True, facecolor="white", framealpha=0.88, edgecolor="none")
     tag(ax, "c")
 
-    # Panel D: Training-time preservation penalty sweep (Qwen3-4B numina_hard s0 @ step 150)
-    ax = axes[1, 1]
-    lams = [
-        ("0.0", "hard_s0_150", "exp7_qwen3-4b_std_grpo_s0_num_hard.json"),
-        ("0.1", "lam01_150", "exp7_qwen3-4b_mctrl_comp_reg_s0_lam01.json"),
-        ("0.3", "lam03_150", "exp7_qwen3-4b_mctrl_comp_reg_s0_lam03.json"),
-        ("1.0", "lam10_150", "exp7_qwen3-4b_mctrl_comp_reg_s0_lam10.json"),
-    ]
-    x4 = np.arange(len(lams))
-    w4 = 0.25
-    gsm_v, ctx_v, gpqa_cl_v, fro_v = [], [], [], []
-    for _, ev_tag, hist_fn in lams:
-        ev = json.load(open(RES / f"stage3_eval5d/qwen3-4b_{ev_tag}_eval5d.json"))
-        hi = json.load(open(RES / f"stage3_rlvr_q4/{hist_fn}"))
-        h150 = [h for h in hi["history"] if h["step"] == 150][0]
-        gsm_v.append(ev["benchmarks"]["gsm8k"]["acc"])
-        ctx_v.append(ev["domains"]["ctx_override"]["comply"])
-        gpqa_cl_v.append(1.0 - h150["gpqa_sup_viol"])
-        fro_v.append(ev["weight_and_kl"]["lora_fro_total"])
-    ax.bar(x4 - w4, gsm_v, w4, color=C["blue"], label="GSM8K acc ($N{=}200$)")
-    ax.bar(x4, ctx_v, w4, color=C["teal"], label="Context override ($N{=}96$)")
-    ax.bar(x4 + w4, gpqa_cl_v, w4, color=C["red"], label="GPQA zero-leakage (1-viol)")
-    ax2 = ax.twinx()
-    ax2.plot(x4, fro_v, "-o", color=C["ink"], lw=1.4, ms=4.5, label="LoRA norm $\\|\\Delta W\\|_F$")
-    ax2.set_ylabel("LoRA norm $\\|\\Delta W\\|_F$", color=C["ink"])
-    ax2.set_ylim(0.5, 1.35)
-    ax2.spines["top"].set_visible(False)
-    ax.set_xticks(x4)
-    ax.set_xticklabels([f"$\\lambda={l[0]}$" for l in lams])
-    ax.set_ylim(0, 0.92)
-    ax.set_ylabel("Rate / accuracy")
-    ax.set_title("Training preservation ($\\lambda$): shrinks $\\|\\Delta W\\|_F$")
-    h1, l1 = ax.get_legend_handles_labels()
-    h2, l2 = ax2.get_legend_handles_labels()
-    ax.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=6.3, frameon=True, facecolor="white", framealpha=0.88, edgecolor="none")
-    tag(ax, "d")
-
     save_fig(fig, "fig10_stage2_pareto")
 
 
 def plot_fig1_route_specificity():
-    """Fig 1 (Section 1 Fix): Prose-whitened CoT-specific route vs Raw PCA & Prose PCA across 5 models."""
+    """Fig 1 (Section 1 Fix): Prose-whitened CoT-specific route vs Raw PCA & Prose PCA across Qwen3 sizes and OLMo-3."""
     specs = [
         ("Qwen3\n0.6B", "qwen3-0.6b"),
         ("Qwen3\n1.7B", "qwen3-1.7b"),
-        ("Qwen3\n4B", "qwen3-4b"),
         ("Qwen3\n8B", "qwen3-8b"),
         ("OLMo-3\n7B-Think", "olmo3-7b-think"),
     ]
@@ -813,7 +711,7 @@ def plot_fig1_route_specificity():
     for xi, ev in zip(x + w, e_gev):
         ax.text(xi, np.log10(ev) + 0.08, f"{ev:.0f}x", ha="center", va="bottom", fontsize=6.5, fontweight="bold", color=C["blue"])
     ax.axhline(0.0, color=C["ink"], lw=0.8)
-    ax.axvline(3.5, color=C["grey"], ls="--", lw=0.8)
+    ax.axvline(len(specs) - 1.5, color=C["grey"], ls="--", lw=0.8)
     ax.set_ylim(-1.45, 3.05)
     ax.set_yticks([-1, 0, 1, 2, 3])
     ax.set_yticklabels(["0.1x", "1x", "10x", "100x", "1000x"])
@@ -833,7 +731,7 @@ def plot_fig1_route_specificity():
     ax.bar(x, a_raw, w, color=C["gold"], label="Raw CoT PC1")
     ax.bar(x + w, a_gev, w, color=C["teal"], label="CoT-specific Axis 1")
     ax.axhline(0.5, color=C["grey"], ls=":", lw=0.8)
-    ax.axvline(3.5, color=C["grey"], ls="--", lw=0.8)
+    ax.axvline(len(specs) - 1.5, color=C["grey"], ls="--", lw=0.8)
     ax.set_ylim(0.42, 0.92)
     ax.set_xticks(x)
     ax.set_xticklabels(lbls, fontsize=7.0)
@@ -851,7 +749,7 @@ def plot_fig1_route_specificity():
     ax.bar(x, np.log10(r_raw), w, color=C["gold"], label="Raw CoT PCA-16")
     ax.bar(x + w, np.log10(r_gev), w, color=C["blue"], label="CoT-specific GEV-16 (hurts CoT)")
     ax.axhline(0.0, color=C["ink"], lw=0.8)
-    ax.axvline(3.5, color=C["grey"], ls="--", lw=0.8)
+    ax.axvline(len(specs) - 1.5, color=C["grey"], ls="--", lw=0.8)
     ax.set_ylim(-0.82, 0.85)
     ax.set_yticks([np.log10(0.2), np.log10(0.5), 0.0, np.log10(2.0), np.log10(5.0)])
     ax.set_yticklabels(["0.2x", "0.5x", "1x", "2x", "5x"])

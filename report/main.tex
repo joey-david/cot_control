@@ -78,23 +78,23 @@ split CoT into sentences on GSM8K and MATH-500, then extract residual stream upd
 \]
 
 \arr{} Coordinate-wise RMS normalization, centering, top-16 PCA on a subset
-of problems. Across Qwen3-0.6B, 1.7B, 4B and 8B, this captures 46--51\% of held-out variance (vs. 0.4--1.7\% for random subspaces) (to be expected, duh).
+of problems. Across Qwen3-0.6B, 1.7B and 8B, this captures 46--51\% of held-out variance (vs. 0.4--1.7\% for random subspaces) (to be expected, duh).
 
 % >>> ADDITION (Dec 2026 — prose-whitened CoT route) >>>
 \arr{} Obviously, even ordinary non-reasoning prose already packs $60$--$81\%$ of its sentence updates into 16 dimensions.
 So we want to isolate what is \emph{specific to reasoning}, we fit 16 directions that maximize the ratio of CoT sentence variance to ordinary prose variance (generalized eigenvectors on a strict 50/50 problem split, see Fig.~\ref{fig:routes}).
 
 
-On held-out problems across four \texttt{Qwen3} sizes and \texttt{OLMo-3-7B-Think}, these 16 reasoning-specific directions capture $25$--$34\%$ of CoT variance while capturing under $0.4\%$ of prose variance (e.g. $123$--$411\times$ enrichment; $80$--$273\times$ when fit on GSM8K and tested on MATH-500).
-Stripping out generic prose also sharpens the first semantic axis separating checking/backtracking from arithmetic (held-out AUROC rises up to $+20$~pp, reaching $0.76$--$0.82$), and removing these 16 directions mid-layer disrupts math reasoning $1.7$--$5.2\times$ harder than prose, whereas removing the top 16 prose directions does the opposite.
+On held-out problems across three \texttt{Qwen3} sizes and \texttt{OLMo-3-7B-Think}, these 16 reasoning-specific directions capture $25$--$34\%$ of CoT variance while capturing under $0.4\%$ of prose variance (e.g. $123$--$411\times$ enrichment; $80$--$273\times$ when fit on GSM8K and tested on MATH-500).
+Stripping out generic prose also sharpens the first semantic axis separating checking/backtracking from arithmetic (held-out AUROC rises up to $+20$~pp, reaching $0.76$--$0.82$), and removing these 16 directions mid-layer disrupts math reasoning $2.0$--$5.2\times$ harder than prose, whereas removing the top 16 prose directions does the opposite.
 
 \begin{figure}[!ht]
     \centering
     \includegraphics[width=\linewidth]{figures/fig1_routes.pdf}
-    \caption{\textbf{Isolating the reasoning-specific CoT route from ordinary prose} (strict 50/50 held-out split across four \texttt{Qwen3} sizes and \texttt{OLMo-3-7B-Think}).
+    \caption{\textbf{Isolating the reasoning-specific CoT route from ordinary prose} (strict 50/50 held-out split across three \texttt{Qwen3} sizes and \texttt{OLMo-3-7B-Think}).
     (a)~Ratio of held-out CoT variance to prose variance
-    (b)~Separating checking/backtracking sentences from arithmetic along axis~1 improves cleanly once prose variance is removed (\todo{Except on Qwen3-4B?}.
-    (c)~Projecting out each 16-D subspace at the middle layer yields a causal double dissociation: removing prose directions hurts prose ($0.2$--$0.6\times$), while removing reasoning-specific directions hurts math CoT ($1.7$--$5.2\times$).}
+    (b)~Separating checking/backtracking sentences from arithmetic along axis~1 improves cleanly once prose variance is removed.
+    (c)~Projecting out each 16-D subspace at the middle layer yields a causal double dissociation: removing prose directions hurts prose ($0.2$--$0.6\times$), while removing reasoning-specific directions hurts math CoT ($2.0$--$5.2\times$).}
     \label{fig:routes}
 \end{figure}
 
@@ -406,7 +406,7 @@ strategy switching, early exit from bad reasoning branches.
 Zero-shot transfer?}
 
 \Experiment{RLVR vs. RLVR + preservation penalty on
-$\mathcal{M}_{\mathrm{ctrl}}$ only (Qwen3-1.7B/4B).
+$\mathcal{M}_{\mathrm{ctrl}}$ only (7--8B models).
 Sweep $\lambda$ $\rightarrow$ Pareto frontier between reasoning
 (pass@1/k, token efficiency) and metacognition.
 Can we retain both?}
@@ -415,10 +415,9 @@ Can we retain both?}
 \begin{figure}[H]
     \centering
     \includegraphics[width=\linewidth]{figures/fig10_stage2_pareto.pdf}
-    \caption{\textbf{Accuracy vs.\ compliance trade-off across inference steering, 32B scale, and training penalties} (sampled decoding, 95\% CIs).
+    \caption{\textbf{Accuracy vs.\ compliance trade-off across inference steering and 32B scale} (sampled decoding, 95\% CIs).
     (a,~b)~On the no-commas task ($N{=}96$), steering only 32 causal heads (blue) reaches higher accuracy at the same compliance than boosting all late heads (red)—peaking at $\beta{=}3$ on \texttt{Qwen3-8B} ($100\%$ comply, $85\%$ acc) before collapsing at $\beta{=}4$, and reaching $92\%$/$29\%$ on \texttt{OLMo-3-7B-Think} (vs.\ $73\%$/$1\%$ all-late). Gold stars show hazard-gated routing ($0.37\%$ and $1.75\%$ of tokens steered).
-    (c)~At 32B scale ($N{=}64$), steering 32 heads ($0.78\%$ of heads) lifts \texttt{Qwen3-32B} to $100\%$ compliance and $83\%$ accuracy without hurting unconstrained GSM8K ($33\%$ vs.\ $27\%$ natural), whereas raw prompt-span boosting fails on \texttt{OLMo-3-32B-Think}.
-    (d)~Adding a training-time preservation penalty ($\lambda \in \{0, 0.1, 0.3, 1.0\}$) during \texttt{Qwen3-4B} RLVR shrinks total weight change (black line), slightly reducing forbidden-concept leaks at the cost of lower GSM8K accuracy.}
+    (c)~At 32B scale ($N{=}64$), steering 32 heads ($0.78\%$ of heads) lifts \texttt{Qwen3-32B} to $100\%$ compliance and $83\%$ accuracy without hurting unconstrained GSM8K ($33\%$ vs.\ $27\%$ natural), whereas raw prompt-span boosting fails on \texttt{OLMo-3-32B-Think}.}
     \label{fig:pareto}
 \end{figure}
 % <<< END ADDITION <<<
@@ -457,19 +456,16 @@ Control is scored via (1)~\emph{teacher-forced shift}—next-token log-odds towa
 Early shrinkage of the layer-22 rule representation at step~50 ranks runs by later erosion, though without a single calibrated alarm threshold.
 
 \paragraph{Limits.}
-The Llama RLVR runs above differ in dataset as well as difficulty and use a non-thinking backbone. We resolve both limits directly below on native-thinking \texttt{Qwen3-4B} (same-dataset \texttt{NuminaMath-CoT} easy vs.\ hard, 3 seeds each) and the natural \texttt{Olmo-3-7B-Instruct} $\to$ \texttt{Think} RLVR transition.
+The Llama RLVR runs above differ in dataset as well as difficulty and use a non-thinking backbone. Below we look at the natural \texttt{Olmo-3-7B-Instruct} $\to$ \texttt{Think} RLVR transition; a same-dataset easy vs.\ hard split on a native 7--8B thinker is still to run.
 
 % >>> ADDITION (Dec 2026 — same-dataset RLVR) >>>
-\Answer[fig:rlvr_difficulty]{Once we control for the dataset, \textbf{the easy-vs-hard gap disappears—what matters is the initial jump into long-CoT reasoning, and then how far the model drifts during training}.
-Comparing \texttt{OLMo-3-7B-Instruct} against \texttt{OLMo-3-7B-Think} shows that learning long-CoT reasoning erodes compliance on all five control tasks (even per token generated).
-By contrast, further RLVR on an already-thinking model (\texttt{Qwen3-4B}) using easy vs.\ hard problems from the \emph{same} math dataset puts both regimes on the same curve: at equal policy drift or weight change, both slowly leak forbidden concepts more often while improving math accuracy and task-aligned rules like counterfactual overrides and early stopping.}
+\Answer[fig:rlvr_difficulty]{\textbf{The jump into long-CoT reasoning is where compliance drops.}
+Comparing \texttt{OLMo-3-7B-Instruct} against \texttt{OLMo-3-7B-Think} shows that learning long-CoT reasoning erodes compliance on all five control tasks (even per token generated).}
 \begin{figure}[H]
     \centering
-    \includegraphics[width=\linewidth]{figures/fig11_stage3_rlvr_difficulty.pdf}
-    \caption{\textbf{Initial \texttt{Instruct} $\to$ \texttt{Think} RLVR vs.\ further easy/hard RLVR on a native thinker} ($N{=}96$ per control task; $N{=}200$ GSM8K/MATH).
-    (a)~Moving from \texttt{OLMo-3-7B-Instruct} to \texttt{Think} lowers compliance on every task and raises false aborts on solvable problems from $0\%$ to $47\%$.
-    (b)~Training \texttt{Qwen3-4B} on easy vs.\ hard splits of the same dataset (\texttt{NuminaMath-CoT}, 3 seeds each): how long reasoning runs without leaking a forbidden concept drops along the same policy-drift curve in both regimes (gold diamonds show training-time preservation penalties).
-    (c)~Plotted against total LoRA weight change across all 18 checkpoints, easy (circles) and hard (triangles) runs coincide on every metric.}
+    \includegraphics[width=0.55\linewidth]{figures/fig11_stage3_rlvr_difficulty.pdf}
+    \caption{\textbf{\texttt{Instruct} vs.\ \texttt{Think} on the five control tasks} ($N{=}96$ per task).
+    Moving from \texttt{OLMo-3-7B-Instruct} to \texttt{Think} lowers compliance on every task and raises false aborts on solvable problems from $0\%$ to $47\%$.}
     \label{fig:rlvr_difficulty}
 \end{figure}
 % <<< END ADDITION <<<
@@ -507,16 +503,16 @@ equivalent formulations.}
 \end{itemize}
 
 % >>> ADDITION (Dec 2026 — formulation sharpening) >>>
-\Answer[fig:formulations]{Models \emph{are} more repeatable on identical wording than across reworded versions of the same problem, \textbf{but RLVR does not make that wording gap worse}.
-Across 80 multi-step problems written in four equivalent phrasings, both \texttt{Qwen3-4B} and \texttt{OLMo-3} agree more on intermediate steps—and follow closer hidden-state routes—within one phrasing than across phrasings, before and after RLVR alike.
-Forcing a short, plain opening sentence inside \texttt{<think>} reliably breaks overthinking lock-in—lifting accuracy by $+30$~pp on \texttt{Qwen3-4B} Base and $+17$~pp on \texttt{OLMo-3-7B-Think}—without disrupting the solution steps themselves.}
+\Answer[fig:formulations]{Models \emph{are} more repeatable on identical wording than across reworded versions of the same problem, \textbf{but the RL-trained \texttt{Think} model does not widen that wording gap}.
+Across 80 multi-step problems written in four equivalent phrasings, both \texttt{OLMo-3-7B-Instruct} and \texttt{Think} agree more on intermediate steps—and follow closer hidden-state routes—within one phrasing than across phrasings.
+Forcing a short, plain opening sentence inside \texttt{<think>} breaks overthinking lock-in—lifting \texttt{OLMo-3-7B-Think} accuracy by $+17$~pp—without disrupting the solution steps themselves.}
 \begin{figure}[H]
     \centering
     \includegraphics[width=\linewidth]{figures/fig13_stage4b_formulations.pdf}
     \caption{\textbf{Repeatability within vs.\ across equivalent problem wordings} (80 multi-step math problems $\times$ 4 equivalent phrasings $\times$ 8 sampled traces each, 1280-token cap).
-    (a)~How often two traces use the same intermediate calculation steps: agreement stays $10$--$16$~pp higher for identical wording than for reworded prompts, and RLVR does not widen the gap.
-    (b)~Hidden-state route overlap at the middle layer shows the same persistent wording gap ($+0.06$ on \texttt{Qwen3-4B}, $+0.29$ on \texttt{OLMo-3}).
-    (c)~Prefilling a terse opening sentence breaks overthinking truncation, lifting accuracy on \texttt{Qwen3-4B} Base ($65\%\to 95\%$) and \texttt{OLMo-3-7B-Think} ($47\%\to 64\%$).}
+    (a)~How often two traces use the same intermediate calculation steps: agreement stays $11$--$16$~pp higher for identical wording than for reworded prompts, and the \texttt{Think} model does not widen the gap.
+    (b)~Hidden-state route overlap at the middle layer shows the same persistent wording gap ($+0.29$ for both models).
+    (c)~Prefilling a terse opening sentence breaks overthinking truncation, lifting \texttt{OLMo-3-7B-Think} accuracy from $47\%$ to $64\%$.}
     \label{fig:formulations}
 \end{figure}
 % <<< END ADDITION <<<
