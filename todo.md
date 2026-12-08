@@ -25,10 +25,17 @@
 
 - [ ] **Branch 4 (#1): Surgical RLVR protection (main target)**
   - [x] Find clean control-selective heads in RLVR-ready base models
-  - [ ] Verify baseline RLVR erosion on controllable starting models
-  - [ ] Test freezing/KL-anchoring only 32 control-selective heads
-    - [ ] Compare weight-freezing vs backprop head-activation anchoring (from #3)
-  - [ ] Compare against freezing importance-matched and general-32 heads
-  - [ ] Sweep anchor strength, head+Writer protection, and seeds
-  - [ ] Verify zero math-gain loss with preserved CoT control
-  - [ ] Replicate across two model families and report figures
+  - [ ] Validate Llama `sel-32` via free-gen steering at 2048 tokens
+  - [ ] Measure `sel-32` drive across all existing Llama RLVR checkpoints
+  - [x] Verify baseline RLVR erosion on controllable starting models
+  - [ ] Test weight-freezing vs backprop `head_act_anchor` at matched KL
+  - [ ] Run 3 seeds: `sel-32` vs `imp-matched`, `random-32`, unanchored
+  - [ ] Check pass bar: `lc`, in-trace `>=0.5`, math within 2pp
+  - [ ] Split Numina/OpenR1 by Llama Base `pass@8` (3 seeds)
+
+- [ ] **Branch 5 (P1 Audit): Fix eval caps, scorer, and labels**
+  - [x] Fix `early_exit` scorer requiring `</think>` closure
+  - [ ] Rerun Qwen3-8B/32B steering at `>=2048` tokens with closure
+  - [ ] Relabel OLMo Instruct/Think as sibling branches, not lineage
+  - [ ] Rename universal heads to trace-style heads, report nulls
+  - [ ] Re-run final headline JSONs from a clean git commit

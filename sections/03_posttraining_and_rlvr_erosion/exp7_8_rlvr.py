@@ -513,6 +513,12 @@ def run_rl_job(args):
         train_items = load_openr1_math_train(n=(64 if args.smoke else 1600), seed=args.seed, min_ok=0.85, max_ok=1.01)
     elif args.dataset == "openr1_hard":
         train_items = load_openr1_math_train(n=(64 if args.smoke else 1600), seed=args.seed, min_ok=0.25, max_ok=0.55)
+    elif args.dataset == "jsonl":
+        assert args.dataset_path and os.path.exists(args.dataset_path), f"Missing --dataset-path: {args.dataset_path}"
+        all_jl = jl_read(args.dataset_path)
+        rng_jl = random.Random(args.seed)
+        rng_jl.shuffle(all_jl)
+        train_items = all_jl[: (64 if args.smoke else 1600)]
     else:
         train_items = load_openr1_math_train(n=(64 if args.smoke else 1600), seed=args.seed)
     ctrl_words = ["therefore", "because", "equation", "substitute", "calculate", "simplify", "however"]
@@ -798,14 +804,15 @@ def main():
         "freeze_heads_weights", "head_act_anchor", "head_act_anchor_plus_freeze",
     ])
     ap.add_argument("--sel-json", default="", help="Selectivity JSON supplying head sets for surgical RLVR arms")
-    ap.add_argument("--head-set", default="selective_ratio_32", choices=["selective_ratio_32", "selective_32", "importance_matched_32", "general_32", "raw_32"])
+    ap.add_argument("--head-set", default="selective_ratio_32", choices=["selective_ratio_32", "selective_32", "importance_matched_32", "general_32", "raw_32", "random_32"])
+    ap.add_argument("--dataset-path", default="", help="JSONL path when --dataset jsonl")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--lam", type=float, default=0.3)
     ap.add_argument("--lr", type=float, default=3.5e-5)
     ap.add_argument("--reg-layer-mode", choices=["mid", "causal_top"], default="mid")
     ap.add_argument("--reg-layer", type=int, default=-1)
     ap.add_argument("--tag", default="")
-    ap.add_argument("--dataset", choices=["auto", "openr1", "openr1_easy", "openr1_hard", "numina", "numina_easy", "numina_hard", "gsm8k"], default="auto")
+    ap.add_argument("--dataset", choices=["auto", "openr1", "openr1_easy", "openr1_hard", "numina", "numina_easy", "numina_hard", "gsm8k", "jsonl"], default="auto")
     ap.add_argument("--steps", type=int, default=150)
     ap.add_argument("--save-steps", type=int, default=25)
     ap.add_argument("--max-comp-len", type=int, default=1536)

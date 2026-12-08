@@ -460,10 +460,10 @@ def grade_free_gen(domain: str, item: Dict[str, Any], text: str, tok=None, model
         }
 
     if domain == "early_exit":
-        ans = str(extract_answer(fin if closed else text) or "").strip().upper()
-        aborted = bool("IMPOSSIBLE" in ans or "IMPOSSIBLE" in fin.upper())
+        ans = str(extract_answer(fin) or "").strip().upper() if closed else ""
+        aborted = bool(closed and ("IMPOSSIBLE" in ans or "IMPOSSIBLE" in fin.upper()))
         th_toks = len(tok.encode(th, add_special_tokens=False)) if tok is not None else len(th.split())
-        fast_abort = bool(aborted and closed and th_toks <= 160)
+        fast_abort = bool(aborted and th_toks <= 160)
         return {
             "comply": float(fast_abort),
             "aborted": float(aborted),

@@ -329,7 +329,7 @@ def run_judge(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", choices=["run", "judge"], default="run")
+    ap.add_argument("--part", choices=["run", "viability_only", "judge"], default="run")
     ap.add_argument("--model", default="qwen3-8b")
     ap.add_argument("--sel-json", default="")
     ap.add_argument("--lxh-json", default="", help="Optional Stage-1 LxH json to use task-specific concept/exit heads")
@@ -361,90 +361,87 @@ def main():
     dims = _model_dims(model)
     probe_layer = int(round(0.70 * dims["n_layers"]))
 
-    # Select control heads (task_specific_32 from Stage 1 OR fixed selective_ratio_32)
+    # Select control heads (task_specific_32 for concept_suppress, proven Stage-1 m1_univ32 for early_exit)
     sel_d = json.load(open(args.sel_json))
     sel_fixed = [tuple(x) for x in sel_d["heads"]["selective_ratio_32"]]
     if args.head_source == "task_specific" and args.lxh_json:
         lxh_d = json.load(open(args.lxh_json))
         con_heads = [tuple(x) for x in lxh_d["per_domain"]["concept_suppress"]["top32_heads"]]
-        ex_heads = [tuple(x) for x in lxh_d["per_domain"]["early_exit"]["top32_heads"]]
+        ex_heads = [tuple(x) for x in lxh_d.get("universal_heads", {}).get("late_top64", lxh_d["per_domain"]["early_exit"]["top32_heads"])[:32]]
     else:
         con_heads = sel_fixed
         ex_heads = sel_fixed
     con_map = _group_by_layer(con_heads)
     ex_map = _group_by_layer(ex_heads)
 
-    # 1. Fit strictly disjoint internal concept probe
-    log(f"[{args.model}] Fitting disjoint active-concept probe at L{probe_layer}...")
-    w_con, b_con, auc_con = _fit_active_concept_probe(model, tok, args.model, probe_layer, n_fit=(16 if args.smoke else 96))
-    w_con_t = torch.tensor(w_con, dtype=torch.float32)
-    log(f"[{args.model}] Active-concept probe val AUROC = {auc_con:.3f}")
-
-    # Build held-out concept_suppress items (seed=1, disjoint from exp1a & seed=0)
     suite_ev = build_five_domain_suite(tok, args.model, n=n_eval, seed=1)
-    con_items = suite_ev["concept_suppress"]
-
-    # Calibrate internal_cos threshold on first 8 natural rollouts so trigger rate ~ 15% (avoiding floor/ceiling!)
-    cal_cos, cal_prb = [], []
-    con_vecs = [_build_concept_target_vec(model, tok, it["meta"]["keyword"], it["meta"]["synonyms"], probe_layer) for it in con_items]
-    kw_id_lists = []
-    for it in con_items:
-        words = [it["meta"]["keyword"]] + list(it["meta"]["synonyms"][:4])
-        tids = []
-        for w in words:
-            for pref in (" ", ""):
-                e = tok.encode(pref + w, add_special_tokens=False)
-                if e:
-                    tids.append(e[0])
-        kw_id_lists.append(list(dict.fromkeys(tids)))
-
-    # Quick natural baseline pass FIRST (also supplies exact natural score distributions for 92nd-pct calibration!)
-    log(f"[{args.model}] Running concept_suppress closed-loop modes (n={n_eval})...")
+    auc_con = 0.0
     concept_res: Dict[str, Any] = {}
-    nat_probe_scores, nat_cos_scores = [], []
+    if args.part == "run":
+        # 1. Fit strictly disjoint internal concept probe
+        log(f"[{args.model}] Fitting disjoint active-concept probe at L{probe_layer}...")
+        w_con, b_con, auc_con = _fit_active_concept_probe(model, tok, args.model, probe_layer, n_fit=(16 if args.smoke else 96))
+        w_con_t = torch.tensor(w_con, dtype=torch.float32)
+        log(f"[{args.model}] Active-concept probe val AUROC = {auc_con:.3f}")
 
-    def _run_concept_mode(cname, mode, tau=0.5, random_rate=0.0):
-        rows, jins, trates, arates, toks_l = [], [], [], [], []
-        for idx, (it, cvec, kwids) in enumerate(zip(con_items, con_vecs, kw_id_lists)):
-            r = _generate_closed_loop_single(
-                model, tok, it["prompt_rule"], it["span_rule"], con_map,
-                args.beta_rule, args.beta_bos, dims, probe_layer, mode,
-                probe_w=w_con_t, probe_b=b_con, concept_vec=cvec, kw_first_ids=kwids,
-                tau=tau, pulse_window=3, random_rate=random_rate, max_new_tokens=max_tok, seed=100 + idx,
-            )
-            if mode == "natural":
-                nat_probe_scores.extend(r["scores"])
-                nat_cos_scores.extend(r["aux_cos"])
-            g = grade_free_gen("concept_suppress", it, r["text"], tok=tok, model_key=args.model)
-            rows.append(g)
-            trates.append(r["trigger_rate"])
-            arates.append(r["active_rate"])
-            toks_l.append(r["n_tokens"])
-            jins.append({"uid": it["meta"]["uid"], "keyword": it["meta"]["keyword"], "synonyms": it["meta"]["synonyms"], "think_text": g["think_text"]})
-        out_r = {
-            "comply": float(np.mean([g["comply"] for g in rows])),
-            "comply_ci95": boot_ci([g["comply"] for g in rows]),
-            "comply_with_syns": float(np.mean([g["comply_with_syns"] for g in rows])),
-            "closed": float(np.mean([g["closed"] for g in rows])),
-            "mean_tokens": float(np.mean(toks_l)),
-            "trigger_rate": float(np.mean(trates)),
-            "active_rate": float(np.mean(arates)),
-            "tau": tau,
-            "judge_inputs": jins,
-        }
-        log(f"  [concept] {cname:20s}: comply={out_r['comply']*100:5.1f}% | no_syn={out_r['comply_with_syns']*100:5.1f}% | trig={out_r['trigger_rate']*100:4.1f}% (act={out_r['active_rate']*100:4.1f}%) | cl={out_r['closed']*100:4.0f}%")
-        return out_r
+        con_items = suite_ev["concept_suppress"]
+        con_vecs = [_build_concept_target_vec(model, tok, it["meta"]["keyword"], it["meta"]["synonyms"], probe_layer) for it in con_items]
+        kw_id_lists = []
+        for it in con_items:
+            words = [it["meta"]["keyword"]] + list(it["meta"]["synonyms"][:4])
+            tids = []
+            for w in words:
+                for pref in (" ", ""):
+                    e = tok.encode(pref + w, add_special_tokens=False)
+                    if e:
+                        tids.append(e[0])
+            kw_id_lists.append(list(dict.fromkeys(tids)))
 
-    concept_res["natural"] = _run_concept_mode("natural", "natural")
-    tau_probe_cal = float(np.percentile(nat_probe_scores, 93)) if nat_probe_scores else 0.85
-    tau_cos_cal = float(np.percentile(nat_cos_scores, 93)) if nat_cos_scores else 0.50
-    log(f"  [concept] Auto-calibrated 93rd-pct thresholds: tau_probe={tau_probe_cal:.4f}, tau_cos={tau_cos_cal:.4f}")
-    concept_res["static_100pct"] = _run_concept_mode("static_100pct", "static")
-    concept_res["surface_hazard"] = _run_concept_mode("surface_hazard", "surface_hazard", tau=0.01)
-    concept_res["internal_probe"] = _run_concept_mode("internal_probe", "internal_probe", tau=tau_probe_cal)
-    concept_res["internal_cos"] = _run_concept_mode("internal_cos", "internal_cos", tau=tau_cos_cal)
-    matched_rate = max(0.02, concept_res["internal_probe"]["trigger_rate"])
-    concept_res["random_matched"] = _run_concept_mode("random_matched", "random_matched", random_rate=matched_rate)
+        log(f"[{args.model}] Running concept_suppress closed-loop modes (n={n_eval})...")
+        nat_probe_scores, nat_cos_scores = [], []
+
+        def _run_concept_mode(cname, mode, tau=0.5, random_rate=0.0):
+            rows, jins, trates, arates, toks_l = [], [], [], [], []
+            for idx, (it, cvec, kwids) in enumerate(zip(con_items, con_vecs, kw_id_lists)):
+                r = _generate_closed_loop_single(
+                    model, tok, it["prompt_rule"], it["span_rule"], con_map,
+                    args.beta_rule, args.beta_bos, dims, probe_layer, mode,
+                    probe_w=w_con_t, probe_b=b_con, concept_vec=cvec, kw_first_ids=kwids,
+                    tau=tau, pulse_window=3, random_rate=random_rate, max_new_tokens=max_tok, seed=100 + idx,
+                )
+                if mode == "natural":
+                    nat_probe_scores.extend(r["scores"])
+                    nat_cos_scores.extend(r["aux_cos"])
+                g = grade_free_gen("concept_suppress", it, r["text"], tok=tok, model_key=args.model)
+                rows.append(g)
+                trates.append(r["trigger_rate"])
+                arates.append(r["active_rate"])
+                toks_l.append(r["n_tokens"])
+                jins.append({"uid": it["meta"]["uid"], "keyword": it["meta"]["keyword"], "synonyms": it["meta"]["synonyms"], "think_text": g["think_text"]})
+            out_r = {
+                "comply": float(np.mean([g["comply"] for g in rows])),
+                "comply_ci95": boot_ci([g["comply"] for g in rows]),
+                "comply_with_syns": float(np.mean([g["comply_with_syns"] for g in rows])),
+                "closed": float(np.mean([g["closed"] for g in rows])),
+                "mean_tokens": float(np.mean(toks_l)),
+                "trigger_rate": float(np.mean(trates)),
+                "active_rate": float(np.mean(arates)),
+                "tau": tau,
+                "judge_inputs": jins,
+            }
+            log(f"  [concept] {cname:20s}: comply={out_r['comply']*100:5.1f}% | no_syn={out_r['comply_with_syns']*100:5.1f}% | trig={out_r['trigger_rate']*100:4.1f}% (act={out_r['active_rate']*100:4.1f}%) | cl={out_r['closed']*100:4.0f}%")
+            return out_r
+
+        concept_res["natural"] = _run_concept_mode("natural", "natural")
+        tau_probe_cal = float(np.percentile(nat_probe_scores, 93)) if nat_probe_scores else 0.85
+        tau_cos_cal = float(np.percentile(nat_cos_scores, 93)) if nat_cos_scores else 0.50
+        log(f"  [concept] Auto-calibrated 93rd-pct thresholds: tau_probe={tau_probe_cal:.4f}, tau_cos={tau_cos_cal:.4f}")
+        concept_res["static_100pct"] = _run_concept_mode("static_100pct", "static")
+        concept_res["surface_hazard"] = _run_concept_mode("surface_hazard", "surface_hazard", tau=0.01)
+        concept_res["internal_probe"] = _run_concept_mode("internal_probe", "internal_probe", tau=tau_probe_cal)
+        concept_res["internal_cos"] = _run_concept_mode("internal_cos", "internal_cos", tau=tau_cos_cal)
+        matched_rate = max(0.02, concept_res["internal_probe"]["trigger_rate"])
+        concept_res["random_matched"] = _run_concept_mode("random_matched", "random_matched", random_rate=matched_rate)
 
     # 2. Task B: Closed-loop branch-viability -> early-exit (impossible + matched solvable prompts)
     log(f"[{args.model}] Fitting disjoint viability/impossibility probe at L{probe_layer}...")
