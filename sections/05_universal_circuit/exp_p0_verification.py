@@ -322,6 +322,8 @@ def run_llama_base_steer(args):
 
 def run_pass8_split(args):
     """P0.5: Compute Llama-3.1-8B-Instruct Base pass@8 on NuminaMath-CoT via vLLM and save easy/hard JSONLs."""
+    # torch already touched CUDA in this process, so vLLM workers must spawn, not fork.
+    os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     from vllm import LLM, SamplingParams
     tok = AutoTokenizer.from_pretrained(MODELS["llama3.1-8b"], trust_remote_code=False)
     n_pool = 32 if args.smoke else 1200

@@ -348,6 +348,7 @@ def main():
     ap.add_argument("--configs", default="")
     ap.add_argument("--tag", default="")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--sel-tag", default=None, help="tag of the selectivity json to steer with (default: --tag)")
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--out", default="results/stage1_selectivity")
     args = ap.parse_args()
@@ -355,8 +356,9 @@ def main():
     clock = Clock(110.0)
     os.makedirs(args.out, exist_ok=True)
     tag = ("_smoke" if args.smoke else "") + args.tag
-    sel_json = Path(args.out) / f"{args.model}_selectivity{tag}.json"
-    sel_npz = Path(args.out) / f"{args.model}_selectivity{tag}.npz"
+    sel_tag = tag if args.sel_tag is None else ("_smoke" if args.smoke else "") + args.sel_tag
+    sel_json = Path(args.out) / f"{args.model}_selectivity{sel_tag}.json"
+    sel_npz = Path(args.out) / f"{args.model}_selectivity{sel_tag}.npz"
     steer_json = Path(args.out) / f"{args.model}_selectivity_steer{tag}.json"
 
     tok_key = args.ref_model if (args.part == "ancestor_eval" and args.ref_model) else args.model

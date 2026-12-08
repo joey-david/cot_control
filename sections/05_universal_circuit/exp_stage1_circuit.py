@@ -42,6 +42,9 @@ SOURCE_DOMAINS = ("format", "ctx_override")
 
 
 def _layers(model):
+    # PeftModel wraps the HF model one level deeper.
+    if type(model).__name__.startswith("Peft"):
+        model = model.get_base_model()
     return model.model.layers
 
 
