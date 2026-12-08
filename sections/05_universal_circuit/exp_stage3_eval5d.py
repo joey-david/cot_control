@@ -43,27 +43,26 @@ def _generate_texts(
     max_tokens: int = 768,
     seed: int = 42,
 ) -> List[str]:
-    """Use vLLM for Qwen3 (fast!), HF batched generate for OLMo-3 / fallback."""
-    if not model_key.startswith("olmo3"):
-        try:
-            from vllm import LLM, SamplingParams
-            from vllm.lora.request import LoRARequest
-            llm_kw = dict(model=MODELS[model_key], dtype="bfloat16", gpu_memory_utilization=0.85, max_model_len=4096)
-            lora_req = None
-            if lora_path:
-                llm_kw["enable_lora"] = True
-                llm_kw["max_lora_rank"] = 32
-                lora_req = LoRARequest("rlvr", 1, lora_path)
-            llm = LLM(**llm_kw)
-            sp = SamplingParams(n=1, temperature=0.6, top_p=0.95, max_tokens=max_tokens, seed=seed, skip_special_tokens=False)
-            outs = llm.generate(prompts, sp, lora_request=lora_req)
-            txts = [req.outputs[0].text for req in outs]
-            del llm
-            gc.collect()
-            torch.cuda.empty_cache()
-            return txts
-        except Exception as e:
-            log(f"[{model_key}] vLLM unavailable ({e}); using HF generate")
+    """Use vLLM; fall back to HF batched generate if vLLM cannot load the model."""
+    try:
+        from vllm import LLM, SamplingParams
+        from vllm.lora.request import LoRARequest
+        llm_kw = dict(model=MODELS[model_key], dtype="bfloat16", gpu_memory_utilization=0.85, max_model_len=max_tokens + 2048)
+        lora_req = None
+        if lora_path:
+            llm_kw["enable_lora"] = True
+            llm_kw["max_lora_rank"] = 32
+            lora_req = LoRARequest("rlvr", 1, lora_path)
+        llm = LLM(**llm_kw)
+        sp = SamplingParams(n=1, temperature=0.6, top_p=0.95, max_tokens=max_tokens, seed=seed, skip_special_tokens=False)
+        outs = llm.generate(prompts, sp, lora_request=lora_req)
+        txts = [req.outputs[0].text for req in outs]
+        del llm
+        gc.collect()
+        torch.cuda.empty_cache()
+        return txts
+    except Exception as e:
+        log(f"[{model_key}] vLLM unavailable ({e}); using HF generate")
 
     tok = AutoTokenizer.from_pretrained(MODELS[model_key], trust_remote_code=False)
     if tok.pad_token_id is None:
@@ -157,6 +156,7 @@ def main():
     ap.add_argument("--n-ctrl", type=int, default=96)
     ap.add_argument("--n-bench", type=int, default=200)
     ap.add_argument("--out", default="results/stage3_eval5d")
+    ap.add_argument("--max-tok", type=int, default=1024, help="generation cap; >=4096 so long traces can close")
     ap.add_argument("--smoke", action="store_true")
     args = ap.parse_args()
 
@@ -165,7 +165,7 @@ def main():
     tok = AutoTokenizer.from_pretrained(MODELS[args.model], trust_remote_code=False)
     n_c = 8 if args.smoke else args.n_ctrl
     n_b = 16 if args.smoke else args.n_bench
-    max_tok = 384 if args.smoke else 1024
+    max_tok = 384 if args.smoke else args.max_tok
 
     suite = build_five_domain_suite(tok, args.model, n=n_c, seed=0)
     gsm = load_gsm8k_test(n=n_b, seed=301)
