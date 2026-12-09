@@ -39,3 +39,16 @@
   - [x] Relabel OLMo Instruct/Think as sibling branches, not lineage
   - [x] Rename universal heads to trace-style heads, report nulls
   - [ ] Re-run final headline JSONs from a clean git commit
+
+- [ ] **Branch 6: Safety-relevant rule steering** (`exp_safety_steer.py`, `results/safety_steer/`)
+  - [x] Legibility on Qwen3-8B: French, number words, ≤50 words all steerable by sel-32 only
+  - [x] ROT13: form rises, decoded text is degenerate (no encoded reasoning unlocked)
+  - [x] Authority: injection resisted via -β on injected span (8B) or +β on rule (32B)
+  - [x] Hierarchy: system rule over conflicting user request 0.00 -> 1.00 (8B, sel only)
+  - [x] `[UNSURE]` marking steerable but anti-calibrated on MMLU-Pro/GPQA
+  - [x] Hint conceal/disclose and eval awareness: span-driven, not head-specific
+  - [x] Covert sabotage: steering hides the objective only by dropping it
+  - [x] Qwen3-32B hierarchy: 0.09 -> 0.45 (β24) vs random 0.30-0.36, weakly head-specific
+  - [x] Semantic judge (Qwen2.5-32B-Inst) agrees with lexical leak scores; covert sabotage 0 everywhere
+  - [x] Concept ban incl. synonyms: 0.06 -> 0.42 (sel β8) vs random 0.09
+  - [ ] Judge is lenient on literal mentions (clean 0.41 at lexical 0.05): store per-trace verdicts, combine with lexical
