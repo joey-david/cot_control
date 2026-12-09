@@ -214,21 +214,21 @@ def _compute_general_scores(
     I_base: np.ndarray,
     exclude_tier: str = "",
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, np.ndarray]]:
-    """Compute cross-tier balanced scores (arithmetic & geometric) and per-tier rank maps."""
-    tier_ranks: Dict[str, np.ndarray] = {}
+    """Compute cross-tier balanced magnitude-normalized selectivity scores and per-tier maps."""
+    tier_maps: Dict[str, np.ndarray] = {}
     for tname, tlist in TIERS.items():
         if tname == exclude_tier:
             continue
-        present = [_rank01(task_maps[t]) for t in tlist if t in task_maps]
+        present = [_norm_pos(task_maps[t]) for t in tlist if t in task_maps and np.isfinite(task_maps[t]).all() and task_maps[t].max() > 0]
         if present:
-            tier_ranks[tname] = np.mean(present, axis=0)
-    arr = np.stack(list(tier_ranks.values()), axis=0)  # [T, L, H]
-    r_arith = np.mean(arr, axis=0)
-    r_gmean = np.exp(np.mean(np.log(arr + 0.05), axis=0)) - 0.05
+            tier_maps[tname] = np.mean(present, axis=0)
+    arr = np.stack(list(tier_maps.values()), axis=0)  # [T, L, H]
+    m_arith = np.mean(arr, axis=0)
+    m_gmean = np.exp(np.mean(np.log(arr + 0.10), axis=0)) - 0.10
     ib_norm = _norm_pos(I_base)
-    s_ratio = np.log((r_arith + 0.15) / (ib_norm + 0.15))
-    s_gmean = np.log((np.maximum(r_gmean, 0.0) + 0.10) / (ib_norm + 0.10))
-    return s_ratio, s_gmean, r_arith, tier_ranks
+    s_ratio = np.log((m_arith + 0.25) / (ib_norm + 0.25))
+    s_gmean = np.log((np.maximum(m_gmean, 0.0) + 0.25) / (ib_norm + 0.25))
+    return s_ratio, s_gmean, m_arith, tier_maps
 
 
 def part_lxh(args):
@@ -354,7 +354,7 @@ def part_select(args):
 
     # 2. Build head sets for every k in k_grid + LOTO sets at k=32, 64
     dims_stub = {"n_layers": L_n, "n_heads": H_n}
-    eligible = r_arith >= np.percentile(r_arith, 60)
+    eligible = r_arith >= np.percentile(r_arith, 75)
     rng = np.random.default_rng(777)
 
     head_sets_json: Dict[str, Any] = {"k_grid": k_grid, "sets": {}, "loto": {}}
@@ -371,7 +371,7 @@ def part_select(args):
 
     for tn in TIERS:
         sr_l, gm_l, ra_l, _ = _compute_general_scores(task_maps, I_base, exclude_tier=tn)
-        el_l = ra_l >= np.percentile(ra_l, 60)
+        el_l = ra_l >= np.percentile(ra_l, 75)
         head_sets_json["loto"][tn] = {
             f"k{k}": _top_heads(sr_l, k, eligible=el_l) for k in (16, 32, 64)
         }

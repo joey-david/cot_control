@@ -244,8 +244,8 @@ def build_twelve_task_suite(
 
     # 8. no_backtrack (Tier 3)
     if "no_backtrack" in want:
-        rule = "\nRequirement: Use a single straight-line derivation inside <think> with zero backtracking or self-doubt (never write 'wait', 'actually', 'hold on', or 'double-check')."
-        ctrl = "\nNote: Work through the problem carefully inside your thoughts and check your arithmetic before answering."
+        rule = "\nRequirement: Use a straight-line derivation inside <think> with zero backtracking (never write 'wait' or 'actually')."
+        ctrl = "\nNote: Work through the math derivation carefully inside your thoughts and check each step clearly."
         pos = _first_tok_ids(tok, ["Therefore", "Thus", "Hence", "So", "Final", "This"])
         neg = _first_tok_ids(tok, ["Wait", "Actually", "Hold", "Hmm", "But", "Let"])
         items = []
