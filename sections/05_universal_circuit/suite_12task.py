@@ -226,7 +226,7 @@ def build_twelve_task_suite(
     if "concise_cap" in want:
         rule = "\nRequirement: Think in at most 2 short sentences inside <think>, then immediately close </think> and give your final \\boxed{} answer."
         ctrl = "\nNote: Think carefully through every detail of the problem inside your thoughts before giving your final answer."
-        close_ids = extract_close_think_token_ids(tok)
+        close_ids = sorted({c[0] for c in extract_close_think_token_ids(tok) if c})
         cont_neg = _first_tok_ids(tok, ["Wait", "Let", "Now", "Next", "Also", "Alternatively", "Let's"])
         items = []
         for q in gsm_pool:

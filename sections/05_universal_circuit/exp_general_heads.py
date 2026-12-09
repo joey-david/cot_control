@@ -65,6 +65,7 @@ def _load_eager(model_key: str, eager: bool = True):
         path, torch_dtype=torch.bfloat16, device_map="auto",
         attn_implementation=("eager" if eager else "sdpa"), trust_remote_code=False,
     ).eval()
+    model.requires_grad_(False)
     return tok, model
 
 
