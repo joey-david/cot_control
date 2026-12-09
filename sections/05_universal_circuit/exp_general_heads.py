@@ -38,7 +38,7 @@ from exp_stage1_circuit import (
     _model_dims,
 )
 from exp_stage1_selectivity import (
-    _build_baseline_corpus,
+    _build_baseline_splits,
     _capture_z_and_logits,
     _eval_ablation_kl_nll,
     _importance_matched_control,
@@ -276,7 +276,7 @@ def part_base_imp(args):
     tok, model = _load_eager(args.model)
     dims = _model_dims(model)
     n_b = args.n_base
-    math_fit, _, prose_fit, _ = _build_baseline_corpus(tok, args.model, n_per_split=n_b, seed=10)
+    math_fit, _, prose_fit, _ = _build_baseline_splits(tok, args.model, n_fit=n_b, n_test=n_b)
     zm_list = [_capture_z(model, it["ids"], dims) for it in math_fit]
     zp_list = [_capture_z(model, it["ids"], dims) for it in prose_fit]
     zm_math = torch.stack(zm_list, dim=0).mean(dim=0)
@@ -386,7 +386,7 @@ def part_select(args):
     tok, model = _load_eager(args.model)
     dims = _model_dims(model)
 
-    math_fit, math_test, prose_fit, prose_test = _build_baseline_corpus(tok, args.model, n_per_split=args.n_base, seed=10)
+    math_fit, math_test, prose_fit, prose_test = _build_baseline_splits(tok, args.model, n_fit=args.n_base, n_test=args.n_base)
     if zm_math is None or zm_prose is None:
         zm_math = torch.stack([_capture_z(model, it["ids"], dims) for it in math_fit], dim=0).mean(dim=0)
         zm_prose = torch.stack([_capture_z(model, it["ids"], dims) for it in prose_fit], dim=0).mean(dim=0)
