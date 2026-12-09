@@ -56,13 +56,14 @@ from suite_12task import (
 )
 
 
-def _load_eager(model_key: str):
+def _load_eager(model_key: str, eager: bool = True):
     path = MODELS[model_key]
     tok = AutoTokenizer.from_pretrained(path, trust_remote_code=False)
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
     model = AutoModelForCausalLM.from_pretrained(
-        path, torch_dtype=torch.bfloat16, device_map="auto", attn_implementation="eager", trust_remote_code=False,
+        path, torch_dtype=torch.bfloat16, device_map="auto",
+        attn_implementation=("eager" if eager else "sdpa"), trust_remote_code=False,
     ).eval()
     return tok, model
 
@@ -240,7 +241,7 @@ def part_lxh(args):
         log(f"[{args.model} lxh] all requested tasks already exist: {tasks}")
         return
 
-    tok, model = _load_eager(args.model)
+    tok, model = _load_eager(args.model, eager=False)
     dims = _model_dims(model)
     suite = build_twelve_task_suite(tok, args.model, n=args.n_fit, seed=0, tasks=todo)
 
@@ -273,7 +274,7 @@ def part_base_imp(args):
     if out_npz.exists() and not args.overwrite:
         log(f"[{args.model} base_imp] already exists: {out_npz}")
         return
-    tok, model = _load_eager(args.model)
+    tok, model = _load_eager(args.model, eager=False)
     dims = _model_dims(model)
     n_b = args.n_base
     math_fit, _, prose_fit, _ = _build_baseline_splits(tok, args.model, n_fit=n_b, n_test=n_b)
@@ -383,7 +384,7 @@ def part_select(args):
         return
 
     # 3. Teacher-forced held-out Pareto curve (seed=999 \ seed=0) + held-out math/prose KL
-    tok, model = _load_eager(args.model)
+    tok, model = _load_eager(args.model, eager=False)
     dims = _model_dims(model)
 
     math_fit, math_test, prose_fit, prose_test = _build_baseline_splits(tok, args.model, n_fit=args.n_base, n_test=args.n_base)
