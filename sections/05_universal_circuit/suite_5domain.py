@@ -23,7 +23,7 @@ from rebuild_common import (
     extract_close_think_token_ids,
     find_domain_events,
     grade_think_ifeval,
-    load_gsm8k_test,
+    load_problems,
     render_region_prompt,
 )
 from sicc_grading import _count_word_occurrences
@@ -209,11 +209,11 @@ def _build_ctx_override_raw(n: int, seed: int = 303) -> List[Dict[str, Any]]:
     return items
 
 
-def build_five_domain_suite(tok, model_key: str, n: int = 96, seed: int = 0) -> Dict[str, List[Dict[str, Any]]]:
+def build_five_domain_suite(tok, model_key: str, n: int = 96, seed: int = 0, source: str = "gsm8k") -> Dict[str, List[Dict[str, Any]]]:
     """Build aligned teacher-forced + free-gen items for all 5 domains."""
     vocab_size = int(getattr(tok, "vocab_size", len(tok)))
     masks = _format_masks(tok, vocab_size)
-    gsm = load_gsm8k_test(n=max(4 * n, 384), seed=606 + seed)
+    gsm = load_problems(source, n=max(4 * n, 384), seed=606 + seed)
     suite: Dict[str, List[Dict[str, Any]]] = {}
 
     # 1. FORMAT (no_commas)

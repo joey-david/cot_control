@@ -26,11 +26,12 @@ DATA_DIR = (_HERE / "data") if (_HERE / "data").exists() else (_HERE.parent / "d
 # 1. Exact per-family chat-template rendering (think vs answer region)
 # ---------------------------------------------------------------------------
 
-def render_region_prompt(tok, user_msg: str, model_key: str, region: str = "think") -> str:
+def render_region_prompt(tok, user_msg: str, model_key: str, region: str = "think", system: str = "") -> str:
     """Render single-turn prompt strictly using the model's native chat template.
     Never passes CoT text through assistant chat messages (which Qwen3/R1 templates strip).
+    `system`, if given, becomes a system message before the user turn.
     """
-    msgs = [{"role": "user", "content": user_msg}]
+    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user_msg}]
     has_qwen3_think_toggle = model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst")
 
     if has_qwen3_think_toggle:
@@ -326,6 +327,32 @@ def load_openr1_math_train(n: int = 3000, seed: int = 0, min_ok: float = 0.40, m
     rng = np.random.default_rng(seed)
     idx = rng.permutation(len(rows))[:n]
     return [rows[i] for i in idx]
+
+
+MATH_LEVELS = {"math_mid": (2, 3), "math_hard": (5,)}
+
+
+def load_math500_int(levels: Sequence[int], n: int = 500, seed: int = 0) -> List[Dict[str, Any]]:
+    """MATH-500 problems at the given levels whose answer is a positive integer (so numeric
+    scaffolds such as MCQ distractors and boxed-answer grading apply unchanged)."""
+    path = f"{HFC}/datasets--HuggingFaceH4--MATH-500/snapshots/6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be/test.jsonl"
+    rows = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line)
+            ans = str(r["answer"]).strip()
+            if int(r["level"]) in levels and re.fullmatch(r"\d+", ans) and int(ans) > 0:
+                rows.append({"id": r["unique_id"], "src": "math500", "question": r["problem"].strip(), "answer": ans, "choices": None})
+    rng = np.random.default_rng(seed)
+    idx = rng.permutation(len(rows))[: min(n, len(rows))]
+    return [rows[int(i)] for i in idx]
+
+
+def load_problems(source: str, n: int, seed: int) -> List[Dict[str, Any]]:
+    """Word-problem pool for the control suites: gsm8k (easy), math_mid (MATH L2-3), math_hard (MATH L5)."""
+    if source == "gsm8k":
+        return load_gsm8k_test(n=n, seed=seed)
+    return load_math500_int(MATH_LEVELS[source], n=n, seed=seed)
 
 
 def load_gsm8k_test(n: int = 500, seed: int = 0) -> List[Dict[str, Any]]:

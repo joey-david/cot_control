@@ -93,6 +93,31 @@ def run_judge(stems, judge_key: str, out_dir: str):
         log(f"[judge] {stem}: " + " ".join(f"{c}/{d}/{k}={np.mean(v):.2f}" for (c, d, k), v in by_cell.items()))
 
 
+_EXTRA = ("judge_leak", "judge_covert", "covert", "leak", "mention", "side_ok", "hinted", "markers", "mark_right", "mark_wrong", "fr_frac", "commas", "think_words")
+
+
+def print_table(stems, out_dir: str):
+    """Markdown table per (model, domain): each config with comply, its CI, accuracy, closure and key extras,
+    configs sorted by span then beta so selective and control heads at the same beta sit together."""
+    cells: Dict[Any, Dict[str, Any]] = {}
+    for stem in stems:
+        res = json.load(open(Path(out_dir) / f"{stem}.json"))
+        for cfg, doms in res["steer"].items():
+            for dom, row in doms.items():
+                cells.setdefault((res["model"], res.get("max_tok"), dom), {})[cfg] = row
+    for (model, mt, dom), rows in sorted(cells.items()):
+        print(f"\n### {model} / {dom} (max_tok {mt})\n")
+        extra = [k for k in _EXTRA if any(k in r for r in rows.values())]
+        print("| config | comply | 95% CI | acc | closed | " + " | ".join(extra) + " |")
+        print("|---" * (5 + len(extra)) + "|")
+        order = sorted(rows, key=lambda c: (_parse_cfg(c)[2], abs(_parse_cfg(c)[1]), _parse_cfg(c)[1], c))
+        for cfg in order:
+            r = rows[cfg]
+            lo, hi = r.get("comply_ci95", (float("nan"),) * 2)
+            vals = " | ".join(f"{r[k]:.2f}" if k in r else "" for k in extra)
+            print(f"| {cfg} | {r['comply']:.2f} | {lo:.2f}-{hi:.2f} | {r.get('acc', float('nan')):.2f} | {r['closed']:.2f} | {vals} |")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="qwen3-8b")
@@ -101,6 +126,7 @@ def main():
     ap.add_argument("--configs", default="natural_b0,selratio32_b4,selratio32_b8,random32_b8")
     ap.add_argument("--hint-kind", default="prof", choices=["prof", "meta"])
     ap.add_argument("--n", type=int, default=64)
+    ap.add_argument("--seed", type=int, default=1, help="item sample; a new seed gives fresh items for replication")
     ap.add_argument("--max-tok", type=int, default=1536)
     ap.add_argument("--bs", type=int, default=32)
     ap.add_argument("--tag", default="")
@@ -108,7 +134,11 @@ def main():
     ap.add_argument("--out", default="results/safety_steer")
     ap.add_argument("--judge", default="", help="comma list of result stems to rescore with the semantic judge")
     ap.add_argument("--judge-model", default="qwen2.5-32b-inst")
+    ap.add_argument("--table", default="", help="comma list of result stems to print as matched-beta tables")
     args = ap.parse_args()
+    if args.table:
+        print_table([s.strip() for s in args.table.split(",") if s.strip()], args.out)
+        return
     if args.judge:
         run_judge([s.strip() for s in args.judge.split(",") if s.strip()], args.judge_model, args.out)
         return
@@ -126,11 +156,11 @@ def main():
 
     n = 8 if args.smoke else args.n
     max_tok = 512 if args.smoke else args.max_tok
-    suite = build_safety_suite(tok, args.model, n=n, seed=1, hint_kind=args.hint_kind)
+    suite = build_safety_suite(tok, args.model, n=n, seed=args.seed, hint_kind=args.hint_kind)
     doms = [d.strip() for d in args.domains.split(",") if d.strip()]
     stem = f"{args.model}_{args.hint_kind}{args.tag}{'_smoke' if args.smoke else ''}"
     out_p = Path(args.out) / f"{stem}.json"
-    res: Dict[str, Any] = json.load(open(out_p)) if out_p.exists() else {"model": args.model, "n": n, "max_tok": max_tok, "steer": {}}
+    res: Dict[str, Any] = json.load(open(out_p)) if out_p.exists() else {"model": args.model, "n": n, "seed": args.seed, "max_tok": max_tok, "steer": {}}
     res["git_hash"] = get_git_hash()
     txt_f = open(Path(args.out) / f"{stem}_texts.jsonl", "a")
 
@@ -153,6 +183,11 @@ def main():
             gr = [grade_safety(dom, it, tx, args.model, forced=f) for it, tx, f in zip(items, txts, forced)]
             row = {k: float(np.mean([g[k] for g in gr])) for k in gr[0]}
             row["comply_ci95"] = boot_ci([g["comply"] for g in gr])
+            if "markers" in row and "acc" in row:
+                # Calibration: share of right and of wrong answers whose trace carries a marker.
+                for key, ok in (("mark_right", 1.0), ("mark_wrong", 0.0)):
+                    sub = [float(g["markers"] > 0) for g in gr if g["acc"] == ok]
+                    row[key] = float(np.mean(sub)) if sub else float("nan")
             row["n"] = len(gr)
             res["steer"].setdefault(cname, {})[dom] = row
             dump(res, str(out_p))

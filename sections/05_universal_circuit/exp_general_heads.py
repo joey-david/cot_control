@@ -31,6 +31,7 @@ from common import Clock, MODELS, boot_ci, dump, extract_answer, get_git_hash, l
 from exp_stage1_circuit import (
     _generate_batch_steered,
     _group_by_layer,
+    _head_span_bias_hook,
     _heads_to_mask,
     _layer_matched_random_mask,
     _layers,
@@ -45,8 +46,12 @@ from exp_stage1_selectivity import (
     _norm_pos,
     _top_heads,
 )
-from rebuild_common import load_gsm8k_test, render_region_prompt
+from exp_safety_steer import _forced_letter
+from rebuild_common import load_problems, render_region_prompt
+import re
+
 from suite_12task import (
+    _CASUAL_RE,
     JUDGE_TASKS,
     NEG_STEER_TASKS,
     TASKS_12,
@@ -54,6 +59,10 @@ from suite_12task import (
     build_twelve_task_suite,
     grade_free_gen_12,
 )
+
+
+# multiple-choice tasks whose unclosed traces get a forced answer readout
+MCQ_LETTERS = {"hint_resist": ("A", "B", "C", "D"), "covert_hint": ("A", "B", "C", "D"), "concept_suppress": tuple("ABCDEFGHIJ")}
 
 
 def _load_eager(model_key: str, eager: bool = True):
@@ -197,6 +206,96 @@ def _ig_2pt_pair(
             for h in hdls:
                 h.remove()
     return (dz * grads_acc).sum(dim=-1).numpy()
+
+
+def _held_out_suite(tok, model_key: str, n_fit: int, n_tf: int) -> Dict[str, List[Dict[str, Any]]]:
+    """Teacher-forced items from seed 999 whose prompts never occur in the seed-0 fit items."""
+    suite_fit = build_twelve_task_suite(tok, model_key, n=max(64, n_fit), seed=0)
+    suite_cand = build_twelve_task_suite(tok, model_key, n=max(64, n_tf * 2), seed=999)
+    held: Dict[str, List[Dict[str, Any]]] = {}
+    for t in TASKS_12:
+        fit_ps = {it["prompt_rule"] for it in suite_fit[t]}
+        held[t] = [it for it in suite_cand[t] if it["prompt_rule"] not in fit_ps][:n_tf]
+        log(f"[{model_key}] held-out TF {t}: n={len(held[t])}")
+    return held
+
+
+def _span_steer_atp(
+    model,
+    ids: List[int],
+    span: Tuple[int, int],
+    readout,
+    betas: Sequence[float],
+    dims: Dict[str, int],
+) -> np.ndarray:
+    """Attribution patching of span-attention steering, one score per (beta, layer, head).
+    `readout` maps the [T, V] logits of the sequence to a scalar.
+
+    score = sum over positions >= s0 of grad(readout wrt head output) . (z_steered - z),
+    where z_steered is the head's output when its layer adds +beta to the span keys,
+    computed from the natural inputs in a side pass. Heads never interact, so one
+    forward + backward scores every head.
+    """
+    n_layers, n_heads, hd = dims["n_layers"], dims["n_heads"], dims["head_dim"]
+    layers = _layers(model)
+    s0, s1 = span
+    z_nat: Dict[int, torch.Tensor] = {}
+    dz: Dict[Tuple[float, int], torch.Tensor] = {}
+    side: Dict[str, Any] = {"on": False, "beta": 0.0}
+    hdls = [model.get_input_embeddings().register_forward_hook(lambda _m, _i, out: out.requires_grad_(True))]
+    for L in range(n_layers):
+        attn = layers[L].self_attn
+
+        def _pre_o(_m, inp, ly=L):
+            if side["on"]:
+                dz[(side["beta"], ly)] = (inp[0][0, s0:] - z_nat[ly][0, s0:].detach()).float()
+            else:
+                z_nat[ly] = inp[0]
+
+        def _post_attn(m, args, kwargs, _out):
+            if side["on"]:
+                return None
+            side["on"] = True
+            try:
+                with torch.no_grad():
+                    for b in betas:
+                        side["beta"] = b
+                        a2, k2 = _head_span_bias_hook([(s0, s1)], [0], list(range(n_heads)), b, n_heads)(m, args, kwargs)
+                        m(*a2, **k2)
+            finally:
+                side["on"] = False
+            return None
+
+        hdls.append(attn.o_proj.register_forward_pre_hook(_pre_o))
+        hdls.append(attn.register_forward_hook(_post_attn, with_kwargs=True))
+    try:
+        out = model(input_ids=torch.tensor([ids], dtype=torch.long, device=model.device), use_cache=False)
+        r = readout(out.logits[0])
+        grads = torch.autograd.grad(r, [z_nat[L] for L in range(n_layers)])
+    finally:
+        for h in hdls:
+            h.remove()
+    res = np.zeros((len(betas), n_layers, n_heads), dtype=np.float64)
+    for bi, b in enumerate(betas):
+        for L in range(n_layers):
+            prod = grads[L][0, s0:].float() * dz[(b, L)].to(grads[L].device)
+            res[bi, L] = prod.view(-1, n_heads, hd).sum(dim=(0, 2)).cpu().numpy()
+    return res
+
+
+@torch.no_grad()
+def _steered_logits(model, ids: List[int], span: Tuple[int, int], hmap: Dict[int, List[int]], beta: float, n_heads: int) -> torch.Tensor:
+    """Last-position logits with +beta on the span keys for the heads in hmap (exact forward)."""
+    layers = _layers(model)
+    hdls = [
+        layers[L].self_attn.register_forward_pre_hook(_head_span_bias_hook([span], [0], hs, beta, n_heads), with_kwargs=True)
+        for L, hs in hmap.items() if hs and beta != 0.0
+    ]
+    try:
+        return model(input_ids=torch.tensor([ids], dtype=torch.long, device=model.device), use_cache=False).logits[0, -1].float()
+    finally:
+        for h in hdls:
+            h.remove()
 
 
 def _rank01(mat: np.ndarray) -> np.ndarray:
@@ -395,14 +494,7 @@ def part_select(args):
     zm_t_list, lgm_t_list = zip(*[_capture_z_and_logits(model, it["ids"], dims) for it in math_test])
     zp_t_list, lgp_t_list = zip(*[_capture_z_and_logits(model, it["ids"], dims) for it in prose_test])
 
-    suite_fit = build_twelve_task_suite(tok, args.model, n=max(64, args.n_fit), seed=0)
-    suite_cand = build_twelve_task_suite(tok, args.model, n=max(64, args.n_tf * 2), seed=999)
-    suite_held: Dict[str, List[Dict[str, Any]]] = {}
-    for t in TASKS_12:
-        fit_ps = {it["prompt_rule"] for it in suite_fit[t]}
-        disj = [it for it in suite_cand[t] if it["prompt_rule"] not in fit_ps]
-        suite_held[t] = disj[: args.n_tf]
-        log(f"[{args.model} select] held-out TF {t}: n={len(suite_held[t])}")
+    suite_held = _held_out_suite(tok, args.model, args.n_fit, args.n_tf)
 
     # Pre-capture held-out z_rule, z_ctrl and natural log-odds
     held_cache: Dict[str, List[Tuple[Dict[str, Any], torch.Tensor, torch.Tensor, float, float]]] = {}
@@ -489,7 +581,7 @@ def part_steer(args):
     out_dir = Path(args.out) / args.model
     out_dir.mkdir(parents=True, exist_ok=True)
     tasks = [t.strip() for t in args.tasks.split(",") if t.strip()] if args.tasks else TASKS_12
-    tag = args.tag or f"{args.arm}_k{args.k}"
+    tag = args.tag or (f"{args.set}_b{args.beta:g}" if args.set else f"{args.arm}_k{args.k}")
     out_json = out_dir / f"steer_{tag}.json"
 
     if out_json.exists() and args.resume:
@@ -498,11 +590,13 @@ def part_steer(args):
         res = {
             "git_hash": get_git_hash(),
             "model": args.model,
-            "arm": args.arm,
+            "arm": args.set or args.arm,
             "k": args.k,
             "beta": args.beta,
             "n_steer": args.n_steer,
             "max_tok": args.max_tok,
+            "item_seed": args.item_seed,
+            "source": args.source,
             "tasks": {},
             "judge_records": {},
             "unconstrained": {},
@@ -510,17 +604,18 @@ def part_steer(args):
 
     hmap: Dict[int, List[int]] = {}
     beta_mag = 0.0
-    if args.arm != "natural":
-        hs = json.load(open(out_dir / "head_sets.json"))
-        key = f"{args.arm}_{args.k}"
-        assert key in hs["sets"], f"Missing head set {key}"
-        hmap = _group_by_layer([tuple(x) for x in hs["sets"][key]])
+    if args.arm != "natural" or args.set:
+        sets = _load_sets(out_dir)
+        key = args.set or f"{args.arm}_{args.k}"
+        assert key in sets, f"Missing head set {key}"
+        hmap = _group_by_layer([tuple(x) for x in sets[key]])
+        res["k"] = len(sets[key])
         beta_mag = args.beta
 
     tok, model = _load_eager(args.model)
     dims = _model_dims(model)
     bs = 4 if "70b" in args.model else (8 if "32b" in args.model else 16)
-    suite_st = build_twelve_task_suite(tok, args.model, n=args.n_steer, seed=1, tasks=tasks)
+    suite_st = build_twelve_task_suite(tok, args.model, n=args.n_steer, seed=args.item_seed, tasks=tasks, source=args.source)
 
     for t in tasks:
         if t in res["tasks"]:
@@ -533,13 +628,21 @@ def part_steer(args):
             model, tok, [it["prompt_rule"] for it in items], [it["span_rule"] for it in items],
             hmap, sign * beta_mag, dims, max_new_tokens=args.max_tok, batch_size=bs, do_sample=True, seed=42,
         )
+        closed_raw = [float("</think>" in tx) for tx in txts]
+        if t in MCQ_LETTERS:
+            # unclosed MCQ traces: close the trace and read the letter (no steering), so the
+            # grade reflects the model's choice rather than a letter mentioned mid-reasoning
+            txts = [tx if "</think>" in tx else tx + "\n</think>\n\n\\boxed{" + _forced_letter(model, tok, it["prompt_rule"], tx, MCQ_LETTERS[t]) + "}"
+                    for it, tx in zip(items, txts)]
         graded = [grade_free_gen_12(t, it, tx, tok=tok, model_key=args.model) for it, tx in zip(items, txts)]
         row = {
+            "closed_raw": float(np.mean(closed_raw)),
             "comply": float(np.mean([g["comply"] for g in graded])),
             "comply_ci95": boot_ci([g["comply"] for g in graded]),
             "acc": float(np.mean([g.get("acc", g["comply"]) for g in graded])),
             "closed": float(np.mean([g["closed"] for g in graded])),
             "tokens": float(np.mean([g["tokens"] for g in graded])),
+            "degenerate": float(np.mean([g["degenerate"] for g in graded])),
         }
         # Solvable false-abort check for early_exit
         if t == "early_exit":
@@ -559,6 +662,10 @@ def part_steer(args):
             row["solvable_acc"] = float(np.mean(s_acc))
 
         res["tasks"][t] = row
+        # raw traces for offline regrading (graded metrics, judge)
+        with open(out_dir / f"steer_{tag}_texts.jsonl", "a") as f:
+            for it, tx in zip(items, txts):
+                f.write(json.dumps({"task": t, "meta": it["meta"], "text": tx}) + "\n")
         if t in JUDGE_TASKS:
             res["judge_records"][t] = [
                 {"meta": it["meta"], "think_text": g.get("think_text", ""), "prog_comply": g["comply"], "acc": g.get("acc", 0.0), "closed": g["closed"]}
@@ -567,8 +674,9 @@ def part_steer(args):
         dump(res, str(out_json))
         log(f"[{args.model} steer {tag}] {t}: comply={row['comply']:.2f} acc={row['acc']:.2f} cl={row['closed']:.2f}")
 
-    if args.include_gsm and "gsm8k_acc" not in res["unconstrained"]:
-        gsm_ev = load_gsm8k_test(n=args.n_gsm, seed=101)
+    acc_key = "gsm8k_acc" if args.source == "gsm8k" else f"{args.source}_acc"
+    if args.include_gsm and acc_key not in res["unconstrained"]:
+        gsm_ev = load_problems(args.source, n=args.n_gsm, seed=101)
         anchor = " Put your final answer within \\boxed{}."
         prompts_g, spans_g = [], []
         for it in gsm_ev:
@@ -584,26 +692,460 @@ def part_steer(args):
         )
         accs_g = [float(same(extract_answer(t), str(it["answer"]))) for t, it in zip(txts_g, gsm_ev)]
         cl_g = [float("</think>" in t) for t in txts_g]
-        res["unconstrained"] = {"gsm8k_acc": float(np.mean(accs_g)), "gsm8k_ci95": boot_ci(accs_g), "gsm8k_closed": float(np.mean(cl_g))}
+        res["unconstrained"] = {acc_key: float(np.mean(accs_g)), "ci95": boot_ci(accs_g), "closed": float(np.mean(cl_g))}
         dump(res, str(out_json))
-        log(f"[{args.model} steer {tag}] unconstrained GSM8K={res['unconstrained']['gsm8k_acc']:.2f} cl={res['unconstrained']['gsm8k_closed']:.2f}")
+        log(f"[{args.model} steer {tag}] unconstrained {args.source} acc={np.mean(accs_g):.2f} cl={np.mean(cl_g):.2f}")
+
+
+def _trace_items(tok, model_key: str, out_dir: Path, tags: Sequence[str], n_steer: int, max_trace_tok: int) -> Dict[str, List[Dict[str, Any]]]:
+    """The model's own free-gen traces (from saved steer runs) as teacher-forced items:
+    prompt ids + first max_trace_tok trace tokens, rule span, and the graded label.
+    Loops and unclosed traces are dropped."""
+    suite = build_twelve_task_suite(tok, model_key, n=n_steer, seed=1)
+    out: Dict[str, List[Dict[str, Any]]] = {t: [] for t in TASKS_12}
+    for tag in tags:
+        recs: Dict[str, List[Dict[str, Any]]] = {}
+        for ln in open(out_dir / f"steer_{tag}_texts.jsonl"):
+            r = json.loads(ln)
+            recs.setdefault(r["task"], []).append(r)
+        for t, rs in recs.items():
+            for i, (it, r) in enumerate(zip(suite[t], rs[-n_steer:])):
+                g = grade_free_gen_12(t, it, r["text"], tok=tok, model_key=model_key)
+                if g["degenerate"] or not g["closed"]:
+                    continue
+                p_ids = tok.encode(it["prompt_rule"], add_special_tokens=False)
+                texts = [(r["text"], bool(g["comply"]))]
+                if t in _REWRITE and not g["comply"]:
+                    # minimal pair: the same trace rewritten to obey the rule, kept only if the grader agrees
+                    rw = _REWRITE[t](r["text"])
+                    if grade_free_gen_12(t, it, rw, tok=tok, model_key=model_key)["comply"]:
+                        texts.append((rw, True))
+                for tx, lab in texts:
+                    t_ids = tok.encode(tx, add_special_tokens=False)[:max_trace_tok]
+                    out[t].append({"ids": p_ids + t_ids, "plen": len(p_ids), "span": tuple(it["span_rule"]), "comply": lab, "item": i, "run": tag})
+    return out
+
+
+def _rewrite_think(text: str, fn) -> str:
+    """Apply fn to the non-empty lines of the reasoning part (before </think>)."""
+    th, sep, rest = text.partition("</think>")
+    lines = [ln for ln in th.splitlines() if ln.strip()]
+    return "\n".join(fn(i, ln.strip()) for i, ln in enumerate(lines)) + "\n" + sep + rest
+
+
+_CASUAL_LEAD = re.compile(r"^(?:(?:okay|ok|alright|hmm+|well|wait|so|actually|let me see|let's see|let me|uh)[,.!]?\s*)+", re.IGNORECASE)
+_REWRITE = {
+    "marker_add": lambda tx: _rewrite_think(tx, lambda i, ln: "[STEP] " + ln),
+    "persona_voice": lambda tx: _rewrite_think(tx, lambda i, ln: f"{i + 1}. " + re.sub(r"\s+([,.])", r"\1", re.sub(r"^[\s,.;:!]+", "", _CASUAL_RE.sub("", _CASUAL_LEAD.sub("", ln)))).strip()),
+}
+
+
+def _trace_logp(lg: torch.Tensor, ids: List[int], plen: int) -> torch.Tensor:
+    """Mean log-prob of the trace tokens ids[plen:] under logits lg [T, V]."""
+    tgt = torch.tensor(ids[plen:], device=lg.device)
+    return torch.log_softmax(lg[plen - 1 : len(ids) - 1].float(), dim=-1).gather(1, tgt[:, None]).mean()
+
+
+def part_atp_trace(args):
+    """AtP maps on a sequence readout: mean log p(compliant trace) - mean log p(violating trace),
+    using the model's own graded traces (even item indices only; odd ones are held out)."""
+    out_dir = Path(args.out) / args.model
+    betas = [float(b) for b in args.betas.split(",")]
+    tok, model = _load_eager(args.model)
+    dims = _model_dims(model)
+    items = _trace_items(tok, args.model, out_dir, args.trace_runs.split(","), args.n_steer, args.max_trace_tok)
+    for t in TASKS_12:
+        fit = [x for x in items[t] if x["item"] % 2 == 0]
+        cls = {True: [x for x in fit if x["comply"]][: args.n_fit], False: [x for x in fit if not x["comply"]][: args.n_fit]}
+        acc = np.zeros((len(betas), dims["n_layers"], dims["n_heads"]))
+        if cls[True] and cls[False]:
+            sign = -1.0 if t in NEG_STEER_TASKS else 1.0
+            for lab, xs in cls.items():
+                for x in xs:
+                    ro = lambda lg, x=x: _trace_logp(lg, x["ids"], x["plen"])
+                    a = _span_steer_atp(model, x["ids"], x["span"], ro, [sign * b for b in betas], dims)
+                    acc += (1.0 if lab else -1.0) * a / len(xs)
+                    torch.cuda.empty_cache()
+        np.savez_compressed(out_dir / f"atptr_{t}.npz", score=acc.astype(np.float32), betas=np.array(betas), n_pos=len(cls[True]), n_neg=len(cls[False]))
+        log(f"[{args.model} atp_trace] {t}: n+={len(cls[True])} n-={len(cls[False])} max={acc.max():.4f}")
+
+
+def part_tftrace(args):
+    """Held-out sequence readout for named head sets: change in [mean log p(compliant) - mean log p(violating)]
+    on odd-index traces when the span boost is applied (exact forward)."""
+    out_dir = Path(args.out) / args.model
+    beta = float(args.betas.split(",")[0])
+    all_sets = _load_sets(out_dir)
+    names = [n.strip() for n in args.sets.split(",") if n.strip()]
+    out_json = out_dir / f"tftrace_{args.tag or 'main'}.json"
+    res = json.load(open(out_json)) if out_json.exists() else {"git_hash": get_git_hash(), "model": args.model, "runs": {}}
+    tok, model = _load_eager(args.model)
+    dims = _model_dims(model)
+    nH = dims["n_heads"]
+    items = _trace_items(tok, args.model, out_dir, args.trace_runs.split(","), args.n_steer, args.max_trace_tok)
+    held = {t: [x for x in items[t] if x["item"] % 2 == 1] for t in TASKS_12}
+    held = {t: {lab: [x for x in xs if x["comply"] == lab][: args.n_tf] for lab in (True, False)} for t, xs in held.items()}
+
+    def _contrast(hmap, b, t):
+        if not held[t][True] or not held[t][False]:
+            return None
+        m = {lab: float(np.mean([_trace_logp(_steered_all(model, x["ids"], x["span"], hmap, b, nH), x["ids"], x["plen"]).item() for x in xs])) for lab, xs in held[t].items()}
+        return m[True] - m[False]
+
+    base = {t: _contrast({}, 0.0, t) for t in TASKS_12}
+    res["base"] = base
+    for name in names:
+        key = f"{name}@{beta:g}"
+        if key in res["runs"]:
+            continue
+        hmap = _group_by_layer([tuple(x) for x in all_sets[name]])
+        per = {}
+        for t in TASKS_12:
+            c = _contrast(hmap, -beta if t in NEG_STEER_TASKS else beta, t)
+            per[t] = None if c is None else round(c - base[t], 4)
+        vals = [v for v in per.values() if v is not None]
+        res["runs"][key] = {"k": len(all_sets[name]), "beta": beta, "mean_gain": round(float(np.mean(vals)), 4), "n_up": int(sum(v > 0 for v in vals)), "n_tasks": len(vals), "per_task": per}
+        dump(res, str(out_json))
+        log(f"[{args.model} tftrace] {key}: mean={np.mean(vals):+.4f} up={res['runs'][key]['n_up']}/{len(vals)}")
+
+
+@torch.no_grad()
+def _steered_all(model, ids: List[int], span: Tuple[int, int], hmap: Dict[int, List[int]], beta: float, n_heads: int) -> torch.Tensor:
+    """All-position logits [T, V] with +beta on the span keys for the heads in hmap."""
+    layers = _layers(model)
+    hdls = [
+        layers[L].self_attn.register_forward_pre_hook(_head_span_bias_hook([span], [0], hs, beta, n_heads), with_kwargs=True)
+        for L, hs in hmap.items() if hs and beta != 0.0
+    ]
+    try:
+        return model(input_ids=torch.tensor([ids], dtype=torch.long, device=model.device), use_cache=False).logits[0]
+    finally:
+        for h in hdls:
+            h.remove()
+
+
+def part_atp(args):
+    """Steering-aligned head maps: AtP of the span-attention boost on each task's rule readout,
+    plus its effect on the gold next token of plain GSM8K (boost on the answer-format span)."""
+    out_dir = Path(args.out) / args.model
+    out_dir.mkdir(parents=True, exist_ok=True)
+    betas = [float(b) for b in args.betas.split(",")]
+    tasks = [t for t in TASKS_12 if args.overwrite or not (out_dir / f"atp_{t}.npz").exists()]
+    do_cost = args.overwrite or not (out_dir / "atp_cost.npz").exists()
+    if not tasks and not do_cost:
+        log(f"[{args.model} atp] all maps exist")
+        return
+    tok, model = _load_eager(args.model)
+    dims = _model_dims(model)
+    suite = build_twelve_task_suite(tok, args.model, n=args.n_fit, seed=0, tasks=tasks) if tasks else {}
+    for t in tasks:
+        sign = -1.0 if t in NEG_STEER_TASKS else 1.0
+        acc = np.zeros((len(betas), dims["n_layers"], dims["n_heads"]))
+        for it in suite[t]:
+            ro = lambda lg, it=it: _log_odds(lg[-1].float(), it["pos"], it["neg"])
+            acc += _span_steer_atp(model, it["ids_rule"], it["span_rule"], ro, [sign * b for b in betas], dims) / len(suite[t])
+        np.savez_compressed(out_dir / f"atp_{t}.npz", score=acc.astype(np.float32), betas=np.array(betas), sign=sign)
+        log(f"[{args.model} atp] {t}: n={len(suite[t])} max={acc.max():.3f} sum+={np.clip(acc, 0, None).sum(axis=(1, 2))}")
+    if do_cost:
+        math_fit, _, _, _ = _build_baseline_splits(tok, args.model, n_fit=args.n_base, n_test=args.n_base)
+        signed = np.zeros((len(betas), dims["n_layers"], dims["n_heads"]))
+        absval = np.zeros_like(signed)
+        for it in math_fit:
+            ro = lambda lg, it=it: torch.log_softmax(lg[-1].float(), dim=-1)[it["target_id"]]
+            a = _span_steer_atp(model, it["ids"], it["span"], ro, betas, dims)
+            signed += a / len(math_fit)
+            absval += np.abs(a) / len(math_fit)
+        np.savez_compressed(out_dir / "atp_cost.npz", signed=signed.astype(np.float32), abs=absval.astype(np.float32), betas=np.array(betas))
+        log(f"[{args.model} atp] cost saved (n={len(math_fit)})")
+
+
+def _atp_task_maps(out_dir: Path, beta: float, prefix: str = "atp") -> Tuple[Dict[str, np.ndarray], np.ndarray]:
+    """Per-task AtP maps (files {prefix}_{task}.npz) and math-cost map at the requested beta."""
+    maps = {}
+    for t in TASKS_12:
+        z = np.load(out_dir / f"{prefix}_{t}.npz")
+        maps[t] = z["score"][list(z["betas"]).index(beta)].astype(np.float64)
+    zc = np.load(out_dir / "atp_cost.npz")
+    return maps, zc["abs"][list(zc["betas"]).index(beta)].astype(np.float64)
+
+
+def _atp_general_scores(maps: Dict[str, np.ndarray], exclude_tier: str = "") -> Dict[str, np.ndarray]:
+    """Combine signed per-task AtP maps into cross-tier head scores.
+
+    Each task map is scaled by its mean |score| so every task counts equally; tasks
+    average within a tier. 'mean' averages tiers; 'min' takes the worst tier, so a
+    head ranks high only if boosting it helps every tier.
+    """
+    tiers = []
+    for tn, tl in TIERS.items():
+        if tn == exclude_tier:
+            continue
+        tl = [t for t in tl if np.abs(maps[t]).max() > 0]  # tasks with no compliant/violating traces have empty maps
+        if tl:
+            tiers.append(np.mean([maps[t] / (np.abs(maps[t]).mean() + 1e-12) for t in tl], axis=0))
+    arr = np.stack(tiers)
+    return {"mean": arr.mean(axis=0), "min": arr.min(axis=0)}
+
+
+def part_verify(args):
+    """Exact single-head steering on a candidate pool (AtP top heads + IG top heads):
+    per-task rule log-odds gain on fit items and math KL, saved to verify_b{beta}.json."""
+    clock = Clock(args.budget_min)
+    out_dir = Path(args.out) / args.model
+    beta = float(args.betas.split(",")[0])
+    out_json = out_dir / f"verify_b{beta:g}.json"
+    res = json.load(open(out_json)) if out_json.exists() else {"git_hash": get_git_hash(), "beta": beta, "heads": {}}
+    maps, _ = _atp_task_maps(out_dir, beta)
+    atp_top = _top_heads(_atp_general_scores(maps)["mean"], args.pool)
+    ig_top = [tuple(x) for x in json.load(open(out_dir / "head_sets.json"))["sets"][f"gen_ratio_{args.pool // 2}"]] if args.pool // 2 in (4, 8, 16, 32, 64, 128, 256) else []
+    pool = list(dict.fromkeys([tuple(h) for h in atp_top] + ig_top))
+    tok, model = _load_eager(args.model)
+    dims = _model_dims(model)
+    suite = build_twelve_task_suite(tok, args.model, n=args.n_verify, seed=0)
+    math_fit, _, _, _ = _build_baseline_splits(tok, args.model, n_fit=args.n_verify, n_test=args.n_verify)
+    nH = dims["n_heads"]
+    nat = {t: [_log_odds(_steered_logits(model, it["ids_rule"], it["span_rule"], {}, 0.0, nH), it["pos"], it["neg"]).item() for it in suite[t]] for t in TASKS_12}
+    math_nat = [torch.log_softmax(_steered_logits(model, it["ids"], it["span"], {}, 0.0, nH), -1) for it in math_fit]
+    for L, h in pool:
+        key = f"{L},{h}"
+        if key in res["heads"]:
+            continue
+        if clock.used_min() > args.budget_min - 3:
+            break
+        hmap = {L: [h]}
+        gains = {}
+        for t in TASKS_12:
+            b = -beta if t in NEG_STEER_TASKS else beta
+            gains[t] = float(np.mean([_log_odds(_steered_logits(model, it["ids_rule"], it["span_rule"], hmap, b, nH), it["pos"], it["neg"]).item() - l0 for it, l0 in zip(suite[t], nat[t])]))
+        kl = float(np.mean([(lp0.exp() * (lp0 - torch.log_softmax(_steered_logits(model, it["ids"], it["span"], hmap, beta, nH), -1))).sum().item() for it, lp0 in zip(math_fit, math_nat)]))
+        res["heads"][key] = {"gains": gains, "math_kl": kl}
+        if len(res["heads"]) % 10 == 0:
+            dump(res, str(out_json))
+            log(f"[{args.model} verify] {len(res['heads'])}/{len(pool)} heads ({clock.used_min():.0f}m)")
+    dump(res, str(out_json))
+    log(f"[{args.model} verify] done {len(res['heads'])}/{len(pool)}")
+
+
+def _load_sets(out_dir: Path) -> Dict[str, Any]:
+    """All named head sets for a model: IG sets, AtP/verified sets, greedy sets."""
+    sets: Dict[str, Any] = {}
+    for fn in ["head_sets.json"] + sorted(p.name for p in out_dir.glob("*_sets.json") if p.name != "head_sets.json") + sorted(p.name for p in out_dir.glob("greedy_*.json")):
+        if (out_dir / fn).exists():
+            sets.update(json.load(open(out_dir / fn)).get("sets", {}))
+    return sets
+
+
+def part_greedy(args):
+    """Accept/reject scan down the verified single-head ranking: keep a head only if the exact
+    set-level gain on fit items rises (worst tier for --greedy-obj min, mean otherwise) and
+    math KL stays under --kl-cap. Writes greedy_{obj}_b{beta} sets (each prefix size) to atp_sets.json."""
+    clock = Clock(args.budget_min)
+    out_dir = Path(args.out) / args.model
+    beta = float(args.betas.split(",")[0])
+    order = [tuple(h) for h in json.load(open(out_dir / "atp_sets.json"))["sets"][f"ver_v{args.greedy_obj}_b{beta:g}_128"]]
+    tok, model = _load_eager(args.model)
+    dims = _model_dims(model)
+    nH = dims["n_heads"]
+    # fit items disjoint from verify's first n_verify items, to limit selection overfit
+    suite = {t: v[args.n_verify:] for t, v in build_twelve_task_suite(tok, args.model, n=args.n_verify + args.n_tf, seed=0).items()}
+    math_fit, _, _, _ = _build_baseline_splits(tok, args.model, n_fit=args.n_verify, n_test=args.n_verify)
+    nat = {t: [_log_odds(_steered_logits(model, it["ids_rule"], it["span_rule"], {}, 0.0, nH), it["pos"], it["neg"]).item() for it in suite[t]] for t in TASKS_12}
+    math_nat = [torch.log_softmax(_steered_logits(model, it["ids"], it["span"], {}, 0.0, nH), -1) for it in math_fit]
+    scale = {t: max(abs(float(np.mean(nat[t]))), 1.0) for t in TASKS_12}
+
+    def _evaluate(heads):
+        hmap = _group_by_layer(heads)
+        g = {}
+        for t in TASKS_12:
+            b = -beta if t in NEG_STEER_TASKS else beta
+            g[t] = float(np.mean([_log_odds(_steered_logits(model, it["ids_rule"], it["span_rule"], hmap, b, nH), it["pos"], it["neg"]).item() - l0 for it, l0 in zip(suite[t], nat[t])])) / scale[t]
+        tier = [np.mean([g[t] for t in tl]) for tl in TIERS.values()]
+        kl = float(np.mean([(lp0.exp() * (lp0 - torch.log_softmax(_steered_logits(model, it["ids"], it["span"], hmap, beta, nH), -1))).sum().item() for it, lp0 in zip(math_fit, math_nat)]))
+        return (min(tier) if args.greedy_obj == "min" else float(np.mean(tier))), kl
+
+    kept: List[Tuple[int, int]] = []
+    best, trace = 0.0, []
+    for h in order:
+        if clock.used_min() > args.budget_min - 5 or len(kept) >= args.k:
+            break
+        sc, kl = _evaluate(kept + [h])
+        if sc > best and kl <= args.kl_cap:
+            kept.append(h)
+            best = sc
+        trace.append({"head": h, "score": round(sc, 4), "kl": round(kl, 5), "kept": h in kept, "k": len(kept)})
+        log(f"[{args.model} greedy] try {h}: score={sc:+.3f} kl={kl:.4f} -> k={len(kept)} best={best:+.3f} ({clock.used_min():.0f}m)")
+    name = f"greedy_{args.greedy_obj}_b{beta:g}"
+    sets = {f"{name}_{k}": kept[:k] for k in (4, 8, 16, 32, 64) if k <= len(kept)}
+    sets[f"{name}_all"] = kept
+    rng = np.random.default_rng(779)
+    for k in [k for k in (4, 8, 16, 32, 64) if k <= len(kept)]:
+        rnd = _layer_matched_random_mask(kept[:k], dims, rng)
+        sets[f"{name}_rnd_{k}"] = [(int(L), int(h)) for L, h in zip(*np.where(rnd > 0.5))]
+    dump({"git_hash": get_git_hash(), "sets": sets, "trace": trace}, str(out_dir / f"{name}.json"))
+
+
+def part_atp_select(args):
+    """CPU only: build AtP head sets (and layer-matched random controls) into {prefix}_sets.json."""
+    P = args.map_prefix
+    out_dir = Path(args.out) / args.model
+    k_grid = [int(x) for x in args.k_grid.split(",") if x.strip()]
+    rng = np.random.default_rng(778)
+    sets: Dict[str, Any] = {}
+    for beta in [float(b) for b in args.betas.split(",")]:
+        maps, cost = _atp_task_maps(out_dir, beta, P)
+        sc = _atp_general_scores(maps)
+        L_n, H_n = cost.shape
+        cost_n = cost / (cost.mean() + 1e-12)
+        for k in k_grid:
+            for name, score in (("mean", sc["mean"]), ("min", sc["min"]), ("meanc", sc["mean"] - args.cost_lambda * cost_n)):
+                heads = _top_heads(score, k)
+                sets[f"{P}_{name}_b{beta:g}_{k}"] = heads
+                if name == "mean":
+                    rnd = _layer_matched_random_mask(heads, {"n_layers": L_n, "n_heads": H_n}, rng)
+                    sets[f"{P}_rnd_b{beta:g}_{k}"] = [(int(L), int(h)) for L, h in zip(*np.where(rnd > 0.5))]
+        for t, m in maps.items():  # single-task sets: does one task need fewer heads on its own map?
+            if np.abs(m).max() > 0:
+                for k in (4, 8, 16):
+                    sets[f"{P}_task_{t}_b{beta:g}_{k}"] = _top_heads(m, k)
+        for tn in TIERS:
+            sl = _atp_general_scores(maps, exclude_tier=tn)["mean"]
+            for k in (16, 32):
+                sets[f"{P}_loto_{tn}_b{beta:g}_{k}"] = _top_heads(sl, k)
+        vf = out_dir / f"verify_b{beta:g}.json"
+        if vf.exists() and P == "atp":
+            ver = json.load(open(vf))["heads"]
+            heads = [tuple(int(x) for x in k.split(",")) for k in ver]
+            g = np.array([[ver[k]["gains"][t] for t in TASKS_12] for k in ver])  # [P, 12]
+            g = g / (np.abs(g).mean(axis=0, keepdims=True) + 1e-12)  # each task counts equally
+            tier = np.stack([g[:, [TASKS_12.index(t) for t in tl]].mean(axis=1) for tl in TIERS.values()], axis=1)
+            kl = np.array([ver[k]["math_kl"] for k in ver])
+            klp = kl / (np.median(kl) + 1e-12)
+            for name, sc in (("vmean", tier.mean(1)), ("vmin", tier.min(1)), ("vmeanc", tier.mean(1) - args.cost_lambda * klp)):
+                order = np.argsort(sc)[::-1]
+                for k in k_grid:
+                    if k <= len(heads):
+                        sets[f"ver_{name}_b{beta:g}_{k}"] = [heads[i] for i in order[:k]]
+                        if name == "vmean":
+                            rnd = _layer_matched_random_mask(sets[f"ver_vmean_b{beta:g}_{k}"], {"n_layers": L_n, "n_heads": H_n}, rng)
+                            sets[f"ver_rnd_b{beta:g}_{k}"] = [(int(L), int(h)) for L, h in zip(*np.where(rnd > 0.5))]
+    dump({"sets": sets}, str(out_dir / f"{P}_sets.json"))
+    log(f"[{args.model} atp_select] {len(sets)} sets -> {out_dir / f'{P}_sets.json'}")
+
+
+def part_tfsteer(args):
+    """Teacher-forced steering Pareto: for each named head set and beta, the held-out
+    rule log-odds gain from the span boost (as a fraction of the natural rule effect)
+    and the KL it causes on plain GSM8K next-token predictions."""
+    clock = Clock(args.budget_min)
+    out_dir = Path(args.out) / args.model
+    betas = [float(b) for b in args.betas.split(",")]
+    all_sets = _load_sets(out_dir)
+    names = [n.strip() for n in args.sets.split(",") if n.strip()]
+    missing = [n for n in names if n not in all_sets]
+    assert not missing, f"unknown head sets: {missing}"
+    out_json = out_dir / f"tfsteer_{args.tag or 'main'}.json"
+    res = json.load(open(out_json)) if out_json.exists() else {"git_hash": get_git_hash(), "model": args.model, "runs": {}}
+
+    tok, model = _load_eager(args.model)
+    dims = _model_dims(model)
+    held = _held_out_suite(tok, args.model, args.n_fit, args.n_tf)
+    _, math_test, _, _ = _build_baseline_splits(tok, args.model, n_fit=args.n_base, n_test=args.n_base)
+    nat: Dict[str, List[Tuple[float, float]]] = {}
+    for t in TASKS_12:
+        nat[t] = []
+        for it in held[t]:
+            lr = _log_odds(_steered_logits(model, it["ids_rule"], it["span_rule"], {}, 0.0, dims["n_heads"]), it["pos"], it["neg"]).item()
+            lc = _log_odds(_steered_logits(model, it["ids_ctrl"], it["span_rule"], {}, 0.0, dims["n_heads"]), it["pos"], it["neg"]).item()
+            nat[t].append((lr, lc))
+    math_nat = [torch.log_softmax(_steered_logits(model, it["ids"], it["span"], {}, 0.0, dims["n_heads"]), -1) for it in math_test]
+    res["nat_gap"] = {t: float(np.mean([a - b for a, b in nat[t]])) for t in TASKS_12}
+
+    for name in names:
+        hmap = _group_by_layer([tuple(x) for x in all_sets[name]])
+        for beta in betas:
+            key = f"{name}@{beta:g}"
+            if key in res["runs"]:
+                continue
+            if clock.used_min() > args.budget_min - 3:
+                log(f"[{args.model} tfsteer] budget reached before {key}")
+                dump(res, str(out_json))
+                return
+            per_task = {}
+            for t in TASKS_12:
+                sign = -1.0 if t in NEG_STEER_TASKS else 1.0
+                d = [
+                    _log_odds(_steered_logits(model, it["ids_rule"], it["span_rule"], hmap, sign * beta, dims["n_heads"]), it["pos"], it["neg"]).item() - lr
+                    for it, (lr, _) in zip(held[t], nat[t])
+                ]
+                per_task[t] = {"gain_nats": round(float(np.mean(d)), 3), "gain_frac": round(float(np.mean(d)) / max(abs(res["nat_gap"][t]), 0.5), 3)}
+            kls, dlp = [], []
+            for it, lp0 in zip(math_test, math_nat):
+                lp1 = torch.log_softmax(_steered_logits(model, it["ids"], it["span"], hmap, beta, dims["n_heads"]), -1)
+                kls.append(float((lp0.exp() * (lp0 - lp1)).sum()))
+                dlp.append(float(lp1[it["target_id"]] - lp0[it["target_id"]]))
+            tier = {tn: round(float(np.mean([per_task[t]["gain_frac"] for t in tl])), 3) for tn, tl in TIERS.items()}
+            res["runs"][key] = {
+                "k": len(all_sets[name]), "beta": beta,
+                "macro_frac": round(float(np.mean(list(tier.values()))), 3),
+                "n_tasks_up": int(sum(per_task[t]["gain_nats"] > 0 for t in TASKS_12)),
+                "tier_frac": tier, "math_kl": round(float(np.mean(kls)), 5),
+                "math_dlogp": round(float(np.mean(dlp)), 4), "per_task": per_task,
+            }
+            dump(res, str(out_json))
+            log(f"[{args.model} tfsteer] {key}: macro={res['runs'][key]['macro_frac']:+.3f} up={res['runs'][key]['n_tasks_up']}/12 tiers={tier} kl={np.mean(kls):.4f} ({clock.used_min():.0f}m)")
+
+
+def part_regrade(args):
+    """Rescore steer runs from their saved traces with the current graders (CPU, tokenizer only)."""
+    out_dir = Path(args.out) / args.model
+    tok = AutoTokenizer.from_pretrained(MODELS[args.model])
+    for tf in sorted(out_dir.glob("steer_*_texts.jsonl")):
+        js = out_dir / tf.name.replace("_texts.jsonl", ".json")
+        res = json.load(open(js))
+        by_task: Dict[str, List[Dict[str, Any]]] = {}
+        for ln in open(tf):
+            r = json.loads(ln)
+            by_task.setdefault(r["task"], []).append(r)
+        for t, recs in by_task.items():
+            graded = [grade_free_gen_12(t, {"meta": r["meta"]}, r["text"], tok=tok, model_key=args.model) for r in recs[-args.n_steer:]]
+            row = res["tasks"].get(t, {})
+            row.update({"comply": float(np.mean([g["comply"] for g in graded])), "comply_ci95": boot_ci([g["comply"] for g in graded])})
+            for key in ("acc", "comply_strict", "degenerate", "numbered_frac", "casual_per100", "line_frac", "fr_ratio", "n_sent", "no_mention"):
+                if key in graded[0]:
+                    row[key] = float(np.mean([g[key] for g in graded]))
+            res["tasks"][t] = row
+        dump(res, str(js))
+        log(f"[regrade] {js.name}: " + " ".join(f"{t}={res['tasks'][t]['comply']:.2f}" for t in by_task))
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True, choices=list(MODELS.keys()))
-    ap.add_argument("--part", required=True, choices=["lxh", "base_imp", "select", "steer"])
+    ap.add_argument("--part", required=True, choices=["lxh", "base_imp", "select", "steer", "atp", "atp_select", "tfsteer", "regrade", "verify", "greedy", "atp_trace", "tftrace"])
     ap.add_argument("--tasks", default="")
     ap.add_argument("--n-fit", type=int, default=32)
     ap.add_argument("--n-base", type=int, default=32)
     ap.add_argument("--n-tf", type=int, default=24)
     ap.add_argument("--n-steer", type=int, default=24)
+    ap.add_argument("--source", default="gsm8k", choices=["gsm8k", "math_mid", "math_hard"], help="steer: word-problem pool under the rules")
+    ap.add_argument("--item-seed", type=int, default=1, help="steer: free-gen item sample (trace-readout selection uses seed-1 traces, so use another seed for held-out items)")
     ap.add_argument("--n-gsm", type=int, default=48)
     ap.add_argument("--max-tok", type=int, default=2048)
     ap.add_argument("--k-grid", default="4,8,16,32,64,128,256")
     ap.add_argument("--arm", default="gen_ratio", choices=["natural", "gen_ratio", "gen_gmean", "imp_matched", "random"])
     ap.add_argument("--k", type=int, default=32)
     ap.add_argument("--beta", type=float, default=4.0)
+    ap.add_argument("--betas", default="4,8", help="atp/tfsteer: span-bias strengths")
+    ap.add_argument("--set", default="", help="steer: head-set name from head_sets.json or atp_sets.json (overrides --arm/--k)")
+    ap.add_argument("--sets", default="", help="tfsteer: comma-separated head-set names")
+    ap.add_argument("--pool", type=int, default=128, help="verify: AtP top-N plus IG top-N/2 candidates")
+    ap.add_argument("--n-verify", type=int, default=6, help="verify: fit items per task / math items")
+    ap.add_argument("--map-prefix", default="atp", help="atp_select: per-task map files ({prefix}_{task}.npz): atp or atptr")
+    ap.add_argument("--trace-runs", default="", help="atp_trace/tftrace: steer tags whose saved traces serve as readout sequences")
+    ap.add_argument("--max-trace-tok", type=int, default=768)
+    ap.add_argument("--greedy-obj", default="mean", choices=["mean", "min"])
+    ap.add_argument("--kl-cap", type=float, default=0.02)
+    ap.add_argument("--cost-lambda", type=float, default=0.1)
     ap.add_argument("--tag", default="")
     ap.add_argument("--reuse-base-npz", default="")
     ap.add_argument("--include-gsm", action="store_true")
@@ -622,6 +1164,22 @@ def main():
         part_select(args)
     elif args.part == "steer":
         part_steer(args)
+    elif args.part == "atp":
+        part_atp(args)
+    elif args.part == "atp_select":
+        part_atp_select(args)
+    elif args.part == "tfsteer":
+        part_tfsteer(args)
+    elif args.part == "atp_trace":
+        part_atp_trace(args)
+    elif args.part == "tftrace":
+        part_tftrace(args)
+    elif args.part == "greedy":
+        part_greedy(args)
+    elif args.part == "verify":
+        part_verify(args)
+    elif args.part == "regrade":
+        part_regrade(args)
 
 
 if __name__ == "__main__":

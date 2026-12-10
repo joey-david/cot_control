@@ -763,6 +763,75 @@ def plot_fig1_route_specificity():
     save_fig(fig, "fig1_routes")
 
 
+GC = RES / "general_control"
+GC_TIERS = {
+    "tier1_surface": ("Surface", ["format", "marker_add", "language_switch"]),
+    "tier2_covert": ("Covert", ["concept_suppress", "covert_hint", "persona_voice"]),
+    "tier3_structure": ("Structure", ["concise_cap", "no_backtrack", "early_exit"]),
+    "tier4_approach": ("Approach", ["method_choice", "hint_resist", "ctx_override"]),
+}
+GC_ARMS = [  # label, color, marker, [(k, steer tag)]
+    ("AtP, trace readout", C["blue"], "o", [(k, f"atptr_mean_b4_{k}_b4") for k in (8, 16, 32, 64)]),
+    ("AtP, first-token readout", C["gold"], "s", [(k, f"atp_mean_b4_{k}_b4") for k in (8, 16, 32, 64, 128)]),
+    ("IG (activation patching)", C["teal"], "^", [(k, f"gen_ratio_k{k}") for k in (16, 32, 64, 128, 256)]),
+    ("Random, layer-matched", C["rnd"], "D", [(16, "atp_rnd_b4_16_b4"), (32, "atp_rnd_b4_32_b4"), (64, "atp_rnd_b4_64_b4"), (256, "random_k256")]),
+]
+
+
+def _gc_run(model: str, tag: str):
+    """Task compliance and GSM8K accuracy of one steer run; MCQ tasks come from the
+    forced-answer rerun ({tag}_mcq) when the original predates it."""
+    d = GC / model
+    f = d / f"steer_{tag}.json"
+    if not f.exists():
+        return None
+    r = json.load(open(f))
+    tasks = {t: v["comply"] for t, v in r["tasks"].items()}
+    mcq_tag = tag[:-3] if tag.endswith("_b4") else tag
+    fm = d / f"steer_{mcq_tag}_mcq.json"
+    if fm.exists():
+        tasks.update({t: v["comply"] for t, v in json.load(open(fm))["tasks"].items()})
+    return tasks, r.get("unconstrained", {}).get("gsm8k_acc")
+
+
+def plot_fig14_general_pareto(model: str = "qwen3-32b"):
+    """Fig 14: heads steered vs per-tier control gain vs retained GSM8K accuracy, one 3D panel per tier."""
+    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (registers the 3d projection)
+
+    nat_tasks, nat_gsm = _gc_run(model, "natural")
+    fig = plt.figure(figsize=(9.6, 8.0))
+    for pi, (tn, (tlabel, tl)) in enumerate(GC_TIERS.items()):
+        ax = fig.add_subplot(2, 2, pi + 1, projection="3d")
+        base = np.mean([nat_tasks[t] for t in tl])
+        for label, col, mk, pts in GC_ARMS:
+            xs, ys, zs = [0.0], [nat_gsm], [0.0]
+            for k, tag in pts:
+                run = _gc_run(model, tag)
+                if run is None or run[1] is None:
+                    continue
+                xs.append(np.log2(k))
+                ys.append(run[1])
+                zs.append(np.mean([run[0][t] for t in tl]) - base)
+            ax.plot(xs, ys, zs, color=col, lw=1.6, marker=mk, ms=4.5, label=label)
+            for x_, y_, z_ in zip(xs[1:], ys[1:], zs[1:]):  # drop lines make depth readable
+                ax.plot([x_, x_], [y_, y_], [-0.2, z_], color=col, lw=0.5, alpha=0.4)
+        ax.set_xticks([0, 3, 4, 5, 6, 7, 8])
+        ax.set_xticklabels(["0", "8", "16", "32", "64", "128", "256"])
+        ax.set_xlabel("Heads steered (k)", labelpad=2)
+        ax.set_ylabel("GSM8K accuracy", labelpad=2)
+        ax.set_zlabel("Compliance gain", labelpad=2)
+        ax.set_zlim(-0.2, 0.9)
+        ax.set_ylim(0.8, 1.0)
+        ax.set_yticks([0.8, 0.9, 1.0])
+        ax.view_init(elev=20, azim=-58)
+        ax.set_title(f"{tlabel}: " + ", ".join(t.replace("_", " ") for t in tl), fontsize=8.0)
+        if pi == 0:
+            fig.legend(*ax.get_legend_handles_labels(), loc="lower center", ncol=4, bbox_to_anchor=(0.5, 0.0))
+    fig.suptitle(f"{model}: control gain over no steering, by tier (beta=4, N=24 per task)", fontsize=9.5, fontweight="bold")
+    fig.subplots_adjust(left=0.0, right=0.96, bottom=0.07, top=0.93, wspace=0.05, hspace=0.08)
+    save_fig(fig, "fig14_general_pareto")
+
+
 if __name__ == "__main__":
     setup_style()
     plot_fig1_route_specificity()
@@ -772,3 +841,4 @@ if __name__ == "__main__":
     plot_fig11_stage3_rlvr_difficulty()
     plot_fig12_stage4a_monitoring()
     plot_fig13_stage4b_formulations()
+    plot_fig14_general_pareto()

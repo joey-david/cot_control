@@ -113,15 +113,20 @@ def _build_baseline_splits(
         hit = m[len(m) // 2]
         prefix_cot = "Let's solve this step by step.\n" + sol_clean[: hit.start(1)]
         target_str = hit.group(1)
+        anchor = " Put your final answer within \\boxed{}."
         if raw_text:
             p = f"Problem: {q}\nSolution: "
+            span = (0, 0)
         else:
-            p = render_region_prompt(tok, q + " Put your final answer within \\boxed{}.", model_key, region="think")
+            p = render_region_prompt(tok, q + anchor, model_key, region="think")
+            a0 = p.find(anchor)
+            # token span of the answer-format instruction, used as the steering span for collateral tests
+            span = (len(tok.encode(p[:a0], add_special_tokens=False)), len(tok.encode(p[: a0 + len(anchor)], add_special_tokens=False)))
         ids_pre = tok.encode(p + prefix_cot, add_special_tokens=False)
         tgt_ids = tok.encode(target_str, add_special_tokens=False) or tok.encode(" " + target_str, add_special_tokens=False)
         if not tgt_ids or len(ids_pre) < 20:
             continue
-        math_all.append({"ids": ids_pre, "target_id": int(tgt_ids[0]), "kind": "obj_math", "id": f"m_{len(math_all)}"})
+        math_all.append({"ids": ids_pre, "target_id": int(tgt_ids[0]), "span": span, "kind": "obj_math", "id": f"m_{len(math_all)}"})
         if len(math_all) >= n_fit + n_test:
             break
     math_fit = math_all[:n_fit]
