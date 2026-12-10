@@ -9,10 +9,8 @@ _REPO = Path(__file__).resolve().parent.parent
 for _p in (
     _REPO,
     _REPO / "core",
-    _REPO / "sections" / "01_localization_and_repair",
-    _REPO / "sections" / "02_context_selection_and_transfer",
     _REPO / "sections" / "03_posttraining_and_rlvr_erosion",
-    _REPO / "sections" / "04_cheap_control_restoration",
+    _REPO / "sections" / "05_universal_circuit",
 ):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
@@ -21,7 +19,6 @@ import torch
 from transformers import AutoTokenizer, Qwen2Config, Qwen2ForCausalLM
 
 from common import DS, MODELS, extract_think_span, get_git_hash, split_think_and_final
-from kl_metrics import kl_decompose, output_only_mask_dist
 from rebuild_common import (
     BoundedThinkSteerHook,
     build_compliance_edited_trace,
@@ -197,61 +194,14 @@ def main():
     st_opp = lowercase_opportunity_stats("We solve $X + Y = Z$ using Algebra, today.")
     assert st_opp["opp_no_math"] == 5 and st_opp["viol_no_math"] == 2 and abs(st_opp["commas_per_100w"] - 10.0) < 1e-4
 
-    import eval_rl_vllm, exp7_8_rlvr, exp_weights_x_text
+    import eval_rl_vllm, exp7_8_rlvr
     assert len(eval_rl_vllm._resolve_ckpts("/nonexistent_dir@50,100")) == 0
-    fids_op, oidx_op = exp_weights_x_text._prose_opp_token_indices(tok_llama, "Solve:", " we $X$ Test")
-    assert len(fids_op) > 2 and len(oidx_op) == 2
-
-    from exp_causal_mechanism import _build_mixed_kv, _kl_full_and_nonx, _pad_pair_to_equal_len
-    pair = _pad_pair_to_equal_len(tok, "Find momentum in this collision.", "qwen3-8b", "momentum", pid=0, cut_tr=trace[:40])
-    assert pair is not None and len(pair["full_f"]) == len(pair["full_m"]) and pair["full_f"][pair["p_len"]:] == pair["full_m"][pair["p_len"]:]
-    T_p = pair["seq_len"] - 1
-    with torch.no_grad():
-        ff = torch.tensor([pair["full_f"]], dtype=torch.long)
-        fm = torch.tensor([pair["full_m"]], dtype=torch.long)
-        kvf = tiny(input_ids=ff[:, :T_p], use_cache=True).past_key_values
-        kvm = tiny(input_ids=fm[:, :T_p], use_cache=True).past_key_values
-        lt = fm[:, -1:]
-        pos_p = torch.tensor([[T_p]], dtype=torch.long)
-        cp_p = torch.tensor([T_p], dtype=torch.long)
-        am_p = torch.ones((1, T_p + 1), dtype=torch.long)
-        pf = torch.softmax(tiny(input_ids=ff, use_cache=False).logits[0, -1].float(), dim=-1)
-        pm = torch.softmax(tiny(input_ids=fm, use_cache=False).logits[0, -1].float(), dim=-1)
-        mix_all_f = _build_mixed_kv(kvf, kvm, torch.ones(T_p, dtype=torch.bool), 0, 2)
-        pp_all_f = torch.softmax(tiny(input_ids=lt, past_key_values=mix_all_f, position_ids=pos_p, cache_position=cp_p, attention_mask=am_p, use_cache=True).logits[0, -1].float(), dim=-1)
-        kl_res = _kl_full_and_nonx(pf, pm, pp_all_f, int(tok.encode(" momentum", add_special_tokens=False)[0]))
-        assert kl_res["R"] > 0.999 or not math.isfinite(kl_res["R"])  # exact match when kv_forbid == full_forbid
-
-        # Exact Bernoulli + conditional KL identity check
-        tid_t = int(tok.encode(" momentum", add_special_tokens=False)[0])
-        km = kl_decompose(pf, pm, pp_all_f, tid_t)
-        assert abs(km["kl_full_base_nats"] - (km["kl_bin_base_nats"] + km["kl_cond_base_nats"])) < 1e-8
-        assert abs(km["kl_full_patch_nats"] - (km["kl_bin_patch_nats"] + km["kl_cond_patch_nats"])) < 1e-8
-        p_oo = output_only_mask_dist(pf, pm, tid_t)
-        km_oo = kl_decompose(pf, pm, p_oo, tid_t)
-        assert km_oo["kl_bin_patch_nats"] < 1e-9 and abs(km_oo["R_cond"]) < 1e-6
     assert isinstance(get_git_hash(), str)
-    print(f"[PASS] 5. Prefill span split, lowercase opps, equal-len KV mix, R & exact KL split verified (R={kl_res['R']:.4f})!")
+    print("[PASS] 5. Prefill span split, lowercase opportunities and RLVR eval imports verified!")
 
-    # 6. Polysemy & Transfer dataset alignment + all Section 01-04 imports
-    import exp_opreg_repaired, exp_polysemy_behavior, exp_context_transplant
-    import exp_transfer_gen, exp_rlvr_writer_reader, exp_cheap_restoration
-    from polysemy_stimuli import build_polysemy_dataset
-    from transfer_stimuli import build_transfer_stimuli
-    for mk_chk, tok_chk in (("qwen3-8b", tok), ("llama3.1-8b", tok_llama)):
-        ds_d = build_polysemy_dataset(tok_chk, mk_chk, split="dev", region="think")
-        ds_h = build_polysemy_dataset(tok_chk, mk_chk, split="heldout", region="think")
-        n_d_lem = len(set(x["lemma"] for x in ds_d))
-        n_h_lem = len(set(x["lemma"] for x in ds_h))
-        assert n_d_lem >= 10 and n_h_lem >= 40, f"{mk_chk} too few valid lemmas: dev={n_d_lem}, heldout={n_h_lem}"
-        for x in ds_d[:8]:
-            assert len(x["ids_forbid"]) == len(x["ids_mention"])
-            assert x["right_sub"]["single_ids"] and x["wrong_sub"]["single_ids"]
-        tr_d = build_transfer_stimuli(tok_chk, mk_chk, region="think")
-        assert len(tr_d["simple"]) >= 18 and len(tr_d["explicit"]) >= 18 and len(tr_d["gen"]) >= 24, (
-            f"{mk_chk} transfer counts low: { {k: len(v) for k, v in tr_d.items()} }"
-        )
-    print(f"[PASS] 6. Polysemy & Transfer stimuli + Sections 01-04 validated across Qwen3 & Llama!")
+    # 6. Steering and controllability modules import
+    import exp_general_heads, exp_safety_steer, exp_stage1_selectivity, suite_12task  # noqa: F401
+    print("[PASS] 6. Section 05 steering modules import cleanly")
     print("ALL_REBUILD_UNIT_TESTS_PASSED")
 
 

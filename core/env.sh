@@ -20,4 +20,4 @@ export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 TOKENIZERS_
 export PYTHONWARNINGS=ignore VLLM_LOGGING_LEVEL=WARNING
 export HF_HOME=/dev/shm/hf_home_$USER MPLCONFIGDIR=/dev/shm/mpl_$USER TRITON_CACHE_DIR=/dev/shm/triton_$USER
 export VLLM_CACHE_ROOT=/dev/shm/vllm_$USER TORCHINDUCTOR_CACHE_DIR=/dev/shm/inductor_$USER
-export PYTHONPATH="$COT_ROOT:$COT_CORE_DIR:$COT_ROOT/sections/01_localization_and_repair:$COT_ROOT/sections/02_context_selection_and_transfer:$COT_ROOT/sections/03_posttraining_and_rlvr_erosion:$COT_ROOT/sections/04_cheap_control_restoration${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$COT_ROOT:$COT_CORE_DIR:$COT_ROOT/sections/03_posttraining_and_rlvr_erosion:$COT_ROOT/sections/05_universal_circuit${PYTHONPATH:+:$PYTHONPATH}"

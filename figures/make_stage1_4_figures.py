@@ -685,84 +685,6 @@ def plot_fig10_stage2_pareto():
     save_fig(fig, "fig10_stage2_pareto")
 
 
-def plot_fig1_route_specificity():
-    """Fig 1 (Section 1 Fix): Prose-whitened CoT-specific route vs Raw PCA & Prose PCA across Qwen3 sizes and OLMo-3."""
-    specs = [
-        ("Qwen3\n0.6B", "qwen3-0.6b"),
-        ("Qwen3\n1.7B", "qwen3-1.7b"),
-        ("Qwen3\n8B", "qwen3-8b"),
-        ("OLMo-3\n7B-Think", "olmo3-7b-think"),
-    ]
-    data = [json.load(open(RES / f"sec01_route_specificity/{m}_route_specificity.json")) for _, m in specs]
-    lbls = [s[0] for s in specs]
-    x = np.arange(len(specs))
-
-    fig, axes = plt.subplots(1, 3, figsize=(13.8, 4.15), gridspec_kw=dict(width_ratios=[1.15, 1.0, 1.05], wspace=0.30))
-
-    # Panel A: Held-out CoT/Prose variance enrichment ratio (signed log10 around 1x so <1 points down, >1 points up!)
-    ax = axes[0]
-    w = 0.25
-    e_prose = [d["variance_and_enrichment"]["prose_pca16"]["held_enrichment_16d"] for d in data]
-    e_raw = [d["variance_and_enrichment"]["raw_pca16"]["held_enrichment_16d"] for d in data]
-    e_gev = [d["variance_and_enrichment"]["cot_specific_gev16"]["held_enrichment_16d"] for d in data]
-    ax.bar(x - w, np.log10(e_prose), w, color=C["rnd"], edgecolor=C["ink"], lw=0.6, label="Prose PCA-16")
-    ax.bar(x, np.log10(e_raw), w, color=C["gold"], label="Raw CoT PCA-16")
-    ax.bar(x + w, np.log10(e_gev), w, color=C["blue"], label="CoT-specific GEV-16")
-    for xi, ev in zip(x + w, e_gev):
-        ax.text(xi, np.log10(ev) + 0.08, f"{ev:.0f}x", ha="center", va="bottom", fontsize=6.5, fontweight="bold", color=C["blue"])
-    ax.axhline(0.0, color=C["ink"], lw=0.8)
-    ax.axvline(len(specs) - 1.5, color=C["grey"], ls="--", lw=0.8)
-    ax.set_ylim(-1.45, 3.05)
-    ax.set_yticks([-1, 0, 1, 2, 3])
-    ax.set_yticklabels(["0.1x", "1x", "10x", "100x", "1000x"])
-    ax.set_xticks(x)
-    ax.set_xticklabels(lbls, fontsize=7.0)
-    ax.set_ylabel("Held-out CoT / Prose variance ratio")
-    ax.set_title("Reasoning-specific variance enrichment")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=3, fontsize=6.6, columnspacing=0.8)
-    tag(ax, "a")
-
-    # Panel B: Semantic separation along Axis 1 (verify+backtrack vs compute AUROC on held-out CoT)
-    ax = axes[1]
-    a_pro = [d["semantic_axis1"]["prose_pca16"]["auroc_vb_vs_compute"] for d in data]
-    a_raw = [d["semantic_axis1"]["raw_pca16"]["auroc_vb_vs_compute"] for d in data]
-    a_gev = [d["semantic_axis1"]["cot_specific_gev16"]["auroc_vb_vs_compute"] for d in data]
-    ax.bar(x - w, a_pro, w, color=C["rnd"], edgecolor=C["ink"], lw=0.6, label="Prose PC1")
-    ax.bar(x, a_raw, w, color=C["gold"], label="Raw CoT PC1")
-    ax.bar(x + w, a_gev, w, color=C["teal"], label="CoT-specific Axis 1")
-    ax.axhline(0.5, color=C["grey"], ls=":", lw=0.8)
-    ax.axvline(len(specs) - 1.5, color=C["grey"], ls="--", lw=0.8)
-    ax.set_ylim(0.42, 0.92)
-    ax.set_xticks(x)
-    ax.set_xticklabels(lbls, fontsize=7.0)
-    ax.set_ylabel("Held-out AUROC (verify/backtrack vs. compute)")
-    ax.set_title("Removing prose sharpens semantic axis 1")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=3, fontsize=6.6, columnspacing=0.8)
-    tag(ax, "b")
-
-    # Panel C: Causal double dissociation (signed log10 of KL_CoT / KL_Prose around 1x!)
-    ax = axes[2]
-    r_pro = [d["causal_double_dissociation"]["summary"]["prose_pca16"]["kl_ratio_cot_over_prose"] for d in data]
-    r_raw = [d["causal_double_dissociation"]["summary"]["raw_pca16"]["kl_ratio_cot_over_prose"] for d in data]
-    r_gev = [d["causal_double_dissociation"]["summary"]["cot_specific_gev16"]["kl_ratio_cot_over_prose"] for d in data]
-    ax.bar(x - w, np.log10(r_pro), w, color=C["red"], label="Prose PCA-16 (hurts prose)")
-    ax.bar(x, np.log10(r_raw), w, color=C["gold"], label="Raw CoT PCA-16")
-    ax.bar(x + w, np.log10(r_gev), w, color=C["blue"], label="CoT-specific GEV-16 (hurts CoT)")
-    ax.axhline(0.0, color=C["ink"], lw=0.8)
-    ax.axvline(len(specs) - 1.5, color=C["grey"], ls="--", lw=0.8)
-    ax.set_ylim(-0.82, 0.85)
-    ax.set_yticks([np.log10(0.2), np.log10(0.5), 0.0, np.log10(2.0), np.log10(5.0)])
-    ax.set_yticklabels(["0.2x", "0.5x", "1x", "2x", "5x"])
-    ax.set_xticks(x)
-    ax.set_xticklabels(lbls, fontsize=7.0)
-    ax.set_ylabel("Causal KL ratio (Math CoT / Prose)")
-    ax.set_title("Causal double dissociation (16-D ablation)")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=6.4, columnspacing=0.8)
-    tag(ax, "c")
-
-    save_fig(fig, "fig1_routes")
-
-
 GC = RES / "general_control"
 GC_TIERS = {
     "tier1_surface": ("Surface", ["format", "marker_add", "language_switch"]),
@@ -834,7 +756,6 @@ def plot_fig14_general_pareto(model: str = "qwen3-32b"):
 
 if __name__ == "__main__":
     setup_style()
-    plot_fig1_route_specificity()
     plot_fig8_stage1_circuit()
     plot_fig9_stage1_transfer()
     plot_fig10_stage2_pareto()
