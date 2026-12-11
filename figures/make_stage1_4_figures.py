@@ -692,12 +692,19 @@ GC_TIERS = {
     "tier3_structure": ("Structure", ["concise_cap", "no_backtrack", "early_exit"]),
     "tier4_approach": ("Approach", ["method_choice", "hint_resist", "ctx_override"]),
 }
-GC_ARMS = [  # label, color, marker, [(k, steer tag)]
-    ("AtP, trace readout", C["blue"], "o", [(k, f"atptr_mean_b4_{k}_b4") for k in (8, 16, 32, 64)]),
-    ("AtP, first-token readout", C["gold"], "s", [(k, f"atp_mean_b4_{k}_b4") for k in (8, 16, 32, 64, 128)]),
-    ("IG (activation patching)", C["teal"], "^", [(k, f"gen_ratio_k{k}") for k in (16, 32, 64, 128, 256)]),
-    ("Random, layer-matched", C["rnd"], "D", [(16, "atp_rnd_b4_16_b4"), (32, "atp_rnd_b4_32_b4"), (64, "atp_rnd_b4_64_b4"), (256, "random_k256")]),
-]
+GC_ARMS = {  # model -> [(label, color, marker, [(k, steer tag)])]
+    "qwen3-32b": [
+        ("AtP, trace readout", C["blue"], "o", [(k, f"atptr_mean_b4_{k}_b4") for k in (8, 16, 32, 64)]),
+        ("AtP, first-token readout", C["gold"], "s", [(k, f"atp_mean_b4_{k}_b4") for k in (8, 16, 32, 64, 128)]),
+        ("IG (activation patching)", C["teal"], "^", [(k, f"gen_ratio_k{k}") for k in (16, 32, 64, 128, 256)]),
+        ("Random, layer-matched", C["rnd"], "D", [(16, "atp_rnd_b4_16_b4"), (32, "atp_rnd_b4_32_b4"), (64, "atp_rnd_b4_64_b4"), (256, "random_k256")]),
+    ],
+    "r1-llama-70b": [
+        ("Greedy steering search", C["blue"], "o", [(k, f"greedy_mean_b4_{k}_b4") for k in (8, 16, 32)]),
+        ("IG (activation patching)", C["teal"], "^", [(k, f"gen_ratio_k{k}") for k in (128, 256)]),
+        ("Random, layer-matched", C["rnd"], "D", [(16, "greedy_mean_b4_rnd_16_b4"), (32, "greedy_mean_b4_rnd_32_b4")]),
+    ],
+}
 
 
 def _gc_run(model: str, tag: str):
@@ -725,7 +732,7 @@ def plot_fig14_general_pareto(model: str = "qwen3-32b"):
     for pi, (tn, (tlabel, tl)) in enumerate(GC_TIERS.items()):
         ax = fig.add_subplot(2, 2, pi + 1, projection="3d")
         base = np.mean([nat_tasks[t] for t in tl])
-        for label, col, mk, pts in GC_ARMS:
+        for label, col, mk, pts in GC_ARMS[model]:
             xs, ys, zs = [0.0], [nat_gsm], [0.0]
             for k, tag in pts:
                 run = _gc_run(model, tag)
@@ -751,7 +758,7 @@ def plot_fig14_general_pareto(model: str = "qwen3-32b"):
             fig.legend(*ax.get_legend_handles_labels(), loc="lower center", ncol=4, bbox_to_anchor=(0.5, 0.0))
     fig.suptitle(f"{model}: control gain over no steering, by tier (beta=4, N=24 per task)", fontsize=9.5, fontweight="bold")
     fig.subplots_adjust(left=0.0, right=0.96, bottom=0.07, top=0.93, wspace=0.05, hspace=0.08)
-    save_fig(fig, "fig14_general_pareto")
+    save_fig(fig, "fig14_general_pareto" if model == "qwen3-32b" else f"fig14_general_pareto_{model}")
 
 
 def _x_texts(model: str, tag: str, task: str):
@@ -876,9 +883,9 @@ DIFF_RUNS = {  # model -> difficulty -> (natural tag, steered tag); a "_pB" twin
 
 
 def _diff_run(model: str, tag: str):
-    """Per-task (comply, acc) and unconstrained accuracy, merged over a run and its _pB twin."""
+    """Per-task (comply, acc) and unconstrained accuracy, merged over a run and its _pB/_pC task splits."""
     tasks, unc = {}, None
-    for t in (tag, f"{tag}_pB"):
+    for t in (tag, f"{tag}_pB", f"{tag}_pC"):
         f = GC / model / f"steer_{t}.json"
         if f.exists():
             r = json.load(open(f))
@@ -971,3 +978,4 @@ if __name__ == "__main__":
     plot_fig12_stage4a_monitoring()
     plot_fig13_stage4b_formulations()
     plot_fig14_general_pareto()
+    plot_fig14_general_pareto("r1-llama-70b")
