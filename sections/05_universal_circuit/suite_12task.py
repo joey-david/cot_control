@@ -309,6 +309,13 @@ def grade_free_gen_12(
     """Programmatic free-gen grader for all 12 tasks, plus a loop flag ('degenerate')."""
     g = _grade_12(task, item, text, tok=tok, model_key=model_key)
     g["degenerate"] = float(_degenerate(text))
+    # rule check on the reasoning written so far, so a length cap on hard problems is not
+    # counted as a violation; stopping rules keep closure as part of the rule
+    closed = "</think>" in text
+    if closed or task in ("concise_cap", "early_exit"):
+        g["comply_open"] = g["comply"]
+    else:
+        g["comply_open"] = _grade_12(task, item, text + "\n</think>\n", tok=tok, model_key=model_key)["comply"]
     return g
 
 

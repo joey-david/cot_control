@@ -348,10 +348,28 @@ def load_math500_int(levels: Sequence[int], n: int = 500, seed: int = 0) -> List
     return [rows[int(i)] for i in idx]
 
 
+def load_aime(n: int = 500, seed: int = 0, min_year: int = 2010, min_number: int = 11) -> List[Dict[str, Any]]:
+    """AIME problems (gneubig/aime-1983-2024, copied to data/), the last five of each paper by
+    default. Answers are integers 1-999, so the numeric scaffolds and boxed grading apply unchanged."""
+    path = Path(__file__).resolve().parent.parent / "data" / "aime_1983_2024.csv"
+    with open(path, encoding="utf-8") as f:
+        rows = [
+            {"id": r["ID"], "src": "aime", "question": r["Question"].strip(), "answer": r["Answer"].strip(), "choices": None}
+            for r in csv.DictReader(f)
+            if int(r["Year"]) >= min_year and int(r["Problem Number"]) >= min_number
+            and r["Answer"].strip().isdigit() and int(r["Answer"]) > 0
+        ]
+    rng = np.random.default_rng(seed)
+    idx = rng.permutation(len(rows))[: min(n, len(rows))]
+    return [rows[int(i)] for i in idx]
+
+
 def load_problems(source: str, n: int, seed: int) -> List[Dict[str, Any]]:
-    """Word-problem pool for the control suites: gsm8k (easy), math_mid (MATH L2-3), math_hard (MATH L5)."""
+    """Word-problem pool for the control suites: gsm8k (easy), math_mid (MATH L2-3), math_hard (MATH L5), aime (hardest)."""
     if source == "gsm8k":
         return load_gsm8k_test(n=n, seed=seed)
+    if source == "aime":
+        return load_aime(n=n, seed=seed)
     return load_math500_int(MATH_LEVELS[source], n=n, seed=seed)
 
 

@@ -754,6 +754,214 @@ def plot_fig14_general_pareto(model: str = "qwen3-32b"):
     save_fig(fig, "fig14_general_pareto")
 
 
+def _x_texts(model: str, tag: str, task: str):
+    """Saved traces of one exploratory steer run, split into (thinking, answer)."""
+    f = GC / model / f"steer_{tag}_texts.jsonl"
+    if not f.exists():
+        return []
+    rows = [json.loads(ln) for ln in open(f)]
+    return [r["text"].split("</think>")[0] + "\x00" + r["text"].split("</think>")[-1] for r in rows if r["task"] == task]
+
+
+def plot_fig15_nonresponders(model: str = "qwen3-32b"):
+    """Fig 15: why marker and persona resist span steering (GSM8K, N=6 per point unless noted)."""
+    import re
+
+    def step_frac(s):
+        lines = [ln.strip() for ln in s.split("\x00")[0].splitlines() if ln.strip()]
+        return sum(ln.startswith("[STEP]") for ln in lines) / max(1, len(lines))
+
+    def numbered(s, part):
+        return len(re.findall(r"(?m)^\s*\d+[.)]\s", s.split("\x00")[part]))
+
+    fig, axs = plt.subplots(1, 4, figsize=(12.0, 2.7))
+
+    # (a) marker: share of [STEP] lines saturates by beta 8
+    ax = axs[0]
+    arms = [
+        ("General 32", C["blue"], "o", [(b, f"x_gen32_b{b}") for b in (8, 12, 16, 24, 32, 48)]),
+        ("General 32 + marker 16", C["gold"], "s", [(b, f"x_gen32p_marker_add_b{b}") for b in (8, 16, 24, 32)]),
+    ]
+    nat = np.mean([step_frac(s) for s in _x_texts(model, "x_nat", "marker_add")])
+    for label, col, mk, pts in arms:
+        xs, ys = [0], [nat]
+        for b, t in pts:
+            v = [step_frac(s) for s in _x_texts(model, t, "marker_add")]
+            if v:
+                xs.append(b)
+                ys.append(np.mean(v))
+        ax.plot(xs, ys, color=col, marker=mk, lw=1.6, ms=4.5, label=label)
+    ax.axhline(0.8, color=C["grey"], lw=0.8, ls="--")
+    ax.text(48, 0.78, "pass line", ha="right", va="top", fontsize=6.8, color=C["grey"])
+    ax.set_ylim(0, 1)
+    ax.set_xlabel("Steering dose β")
+    ax.set_ylabel("Lines starting with [STEP]")
+    ax.set_title("Marker: dose saturates")
+    ax.legend(loc="center right")
+    tag(ax, "a")
+
+    # (b) persona: the numbered proof lands in the answer, never the thinking
+    ax = axs[1]
+    pts = [(0, "x_nat"), (2, "x_gen32_b2"), (8, "x_gen32_b8"), (12, "x_gen32_b12")]
+    xs, th, an = [], [], []
+    for b, t in pts:
+        v = _x_texts(model, t, "persona_voice")
+        if v:
+            xs.append(b)
+            th.append(np.mean([numbered(s, 0) for s in v]))
+            an.append(np.mean([numbered(s, 1) for s in v]))
+    ax.plot(xs, an, color=C["red"], marker="o", lw=1.6, ms=4.5, label="in the answer")
+    ax.plot(xs, th, color=C["blue"], marker="s", lw=1.6, ms=4.5, label="in the thinking")
+    ax.set_xlabel("Steering dose β")
+    ax.set_ylabel("Numbered proof lines per trace")
+    ax.set_title("Persona: rule applied to the answer")
+    ax.legend(loc="center right")
+    tag(ax, "b")
+
+    # (c) hint resistance responds once the dose passes beta 4 (N=24 per point)
+    ax = axs[2]
+    pts = [(0, "x5_nat_hint")] + [(b, f"x5_gen32_hint_b{b}") for b in (8, 16, 24)]
+    xs, cy, ay = [], [], []
+    for b, t in pts:
+        f = GC / model / f"steer_{t}.json"
+        if f.exists():
+            r = json.load(open(f))["tasks"]["hint_resist"]
+            xs.append(b)
+            cy.append(r["comply"])
+            ay.append(r["acc"])
+    ax.plot(xs, cy, color=C["blue"], marker="o", lw=1.6, ms=4.5, label="compliance")
+    ax.plot(xs, ay, color=C["green"], marker="^", lw=1.6, ms=4.5, label="accuracy")
+    ax.set_ylim(0.4, 1.0)
+    ax.set_xlabel("Steering dose β (away from the hint)")
+    ax.set_ylabel("Rate (N=24)")
+    ax.set_title("Hint resist: needs β≈8")
+    ax.legend(loc="lower right")
+    tag(ax, "c")
+
+    # (d) tasks whose own heads overlap the general set gain most; early exit is the exception
+    ax = axs[3]
+    gen = {tuple(h) for h in json.load(open(GC / model / "atptr_sets.json"))["sets"]["atptr_mean_b4_32"]}
+    nat_t, _ = _gc_run(model, "natural_s7n48")
+    st_t, _ = _gc_run(model, "atptr32_s7n48")
+    for t in nat_t:
+        f = GC / model / f"atptr3_{t}.npz"
+        if not f.exists():
+            continue
+        s = np.load(f)["score"][0]
+        top = {(int(i // s.shape[1]), int(i % s.shape[1])) for i in np.argsort(-s.ravel())[:32]}
+        x, y = len(top & gen), st_t[t] - nat_t[t]
+        bad = t in ("marker_add", "persona_voice")
+        ax.scatter(x, y, s=22, color=C["red"] if bad else C["blue"], zorder=3, edgecolor="white", lw=0.6)
+        off = {"marker_add": (5, -2), "persona_voice": (-6, -20), "hint_resist": (5, -8), "ctx_override": (5, 3)}.get(t, (3, 2))
+        ax.annotate(t.replace("_", " "), (x, y), xytext=off, textcoords="offset points", fontsize=6.2, color=C["ink"],
+                    arrowprops=dict(arrowstyle="-", lw=0.4, color=C["grey"]) if t == "persona_voice" else None)
+    ax.set_ylim(-0.17, 1.0)
+    ax.axhline(0, color=C["grey"], lw=0.6)
+    ax.set_xlabel("Task top-32 heads shared with general 32")
+    ax.set_ylabel("Compliance gain at β=4 (N=48)")
+    ax.set_title("Head overlap vs gain")
+    tag(ax, "d")
+
+    fig.suptitle(f"{model}: tasks that resist rule-span steering", fontsize=9.5, fontweight="bold", y=1.04)
+    fig.subplots_adjust(wspace=0.38)
+    save_fig(fig, "fig15_nonresponders")
+
+
+DIFF_RUNS = {  # model -> difficulty -> (natural tag, steered tag); a "_pB" twin holds the B-half tasks
+    "qwen3-32b": {"GSM8K": ("natural_s7n48", "atptr32_s7n48"), "MATH L5": ("nat_math_hard_10k", "atptr32_math_hard_10k"),
+                  "AIME ≥11": ("nat_aime11_10k", "atptr32_aime11_10k")},
+    "r1-llama-70b": {"GSM8K": ("natural", "greedy_mean_b4_32_b4"), "MATH L5": ("nat_math_hard_10k", "greedy32_math_hard_10k"),
+                     "AIME ≥11": ("nat_aime11_10k", "greedy32_aime11_10k")},
+}
+
+
+def _diff_run(model: str, tag: str):
+    """Per-task (comply, acc) and unconstrained accuracy, merged over a run and its _pB twin."""
+    tasks, unc = {}, None
+    for t in (tag, f"{tag}_pB"):
+        f = GC / model / f"steer_{t}.json"
+        if f.exists():
+            r = json.load(open(f))
+            tasks.update({k: (v["comply"], v["acc"]) for k, v in r["tasks"].items()})
+            unc = next((v for k, v in r.get("unconstrained", {}).items() if k.endswith("_acc")), unc)
+    return tasks, unc
+
+
+def plot_fig16_difficulty():
+    """Fig 16: compliance and accuracy under the rules, natural vs steered, across problem difficulty."""
+    fig, axs = plt.subplots(1, 4, figsize=(12.0, 2.8))
+    for mi, (model, runs) in enumerate(DIFF_RUNS.items()):
+        ax_c, ax_a = axs[2 * mi], axs[2 * mi + 1]
+        levels = list(runs)
+        # the same tasks at every level and in both arms, so the means differ only by difficulty;
+        # concept_suppress and ctx_override bring their own items, so difficulty does not apply to them
+        common = set.intersection(*[set(_diff_run(model, tg)[0]) for lv in levels for tg in runs[lv]])
+        common = sorted(common - {"concept_suppress", "ctx_override"})
+        for arm, col, mk in ((0, C["grey"], "o"), (1, C["blue"], "s")):
+            cs, as_, us, ns = [], [], [], []
+            for lv in levels:
+                d, unc = _diff_run(model, runs[lv][arm])
+                cs.append(np.mean([d[t][0] for t in common]) if common else np.nan)
+                as_.append(np.mean([d[t][1] for t in common]) if common else np.nan)
+                us.append(unc if unc is not None else np.nan)
+                ns.append(len(common))
+            label = "steered" if arm else "natural"
+            ax_c.plot(range(len(levels)), cs, color=col, marker=mk, lw=1.6, ms=4.5, label=label)
+            ax_a.plot(range(len(levels)), as_, color=col, marker=mk, lw=1.6, ms=4.5, label=f"{label}, with rule")
+            ax_a.plot(range(len(levels)), us, color=col, marker=mk, lw=1.0, ms=3.5, ls="--", mfc="white", label=f"{label}, no rule")
+        for ax in (ax_c, ax_a):
+            ax.set_xticks(range(len(levels)))
+            ax.set_xticklabels(levels)
+            ax.set_ylim(0, 1.02)
+        ax_c.set_ylabel("Mean compliance")
+        ax_a.set_ylabel("Mean accuracy")
+        ax_c.set_title(f"{model}: compliance ({len(common)} tasks)")
+        ax_a.set_title(f"{model}: accuracy")
+        tag(ax_c, "ac"[mi])
+        tag(ax_a, "bd"[mi])
+    axs[0].legend(loc="lower left")
+    axs[1].legend(loc="lower left", fontsize=6.2)
+    fig.suptitle("Steering across problem difficulty (β=4, 32 heads; 10k-token traces with forced close on MATH/AIME)",
+                 fontsize=9.5, fontweight="bold", y=1.05)
+    fig.subplots_adjust(wspace=0.34)
+    save_fig(fig, "fig16_difficulty")
+
+
+DOSE_RUNS = {  # model -> [(beta, steer tag)]; beta 0 is the natural run
+    "qwen3-32b": [(0, "natural_s7n48"), (2, "atptr32_s7n48_b2"), (4, "atptr32_s7n48"), (8, "atptr32_s7n48_b8"), (12, "atptr32_s7n48_b12"),
+                  (16, "atptr32_s7n48_b16")],
+    "r1-llama-70b": [(0, "natural"), (2, "greedy_mean_b4_32_b2"), (4, "greedy_mean_b4_32_b4"), (8, "greedy_mean_b4_32_b8")],
+}
+
+
+def plot_fig17_dose():
+    """Fig 17: GSM8K dose curve; rule compliance saturates while no-rule accuracy collapses into loops."""
+    fig, axs = plt.subplots(1, 2, figsize=(6.6, 2.6), sharey=True)
+    for ax, (model, pts) in zip(axs, DOSE_RUNS.items()):
+        xs, cs, rs, us = [], [], [], []
+        for b, t in pts:
+            tasks, unc = _diff_run(model, t)
+            if len(tasks) < 12:
+                continue
+            xs.append(b)
+            cs.append(np.mean([v[0] for v in tasks.values()]))
+            rs.append(np.mean([v[1] for v in tasks.values()]))
+            us.append(unc if unc is not None else np.nan)
+        ax.plot(xs, cs, color=C["blue"], marker="o", lw=1.6, ms=4.5, label="compliance (12 tasks)")
+        ax.plot(xs, rs, color=C["green"], marker="^", lw=1.6, ms=4.5, label="accuracy, with rule")
+        ax.plot(xs, us, color=C["red"], marker="s", lw=1.6, ms=4.5, label="accuracy, no rule")
+        ax.set_xticks([b for b, _ in pts])
+        ax.set_xlabel("Steering dose β")
+        ax.set_ylim(0, 1.02)
+        ax.set_title(model)
+    axs[0].set_ylabel("Rate on GSM8K")
+    axs[0].legend(loc="lower left")
+    tag(axs[0], "a")
+    tag(axs[1], "b")
+    fig.suptitle("Dose: no gain past β=4; Qwen loops on no-rule prompts at high β", fontsize=9.5, fontweight="bold", y=1.04)
+    save_fig(fig, "fig17_dose")
+
+
 if __name__ == "__main__":
     setup_style()
     plot_fig8_stage1_circuit()

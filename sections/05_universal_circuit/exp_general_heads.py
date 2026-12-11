@@ -11,6 +11,8 @@ Fractionated, independent CLI modes (each <45 min on 1-2 H100s, resumable):
 from __future__ import annotations
 
 import argparse
+import contextlib
+import time
 import json
 import os
 import sys
@@ -576,6 +578,36 @@ def part_select(args):
     log(f"[{args.model} select] DONE in {clock.used_min():.1f}m -> {out_dir / 'select_pareto.json'}")
 
 
+FORCE_CUE = "\n</think>\n\nGiven the reasoning so far, the most likely final answer is \\boxed{"
+
+
+@contextlib.contextmanager
+def _sdpa(model):
+    """Unhooked readouts over a ~10k-token trace: eager attention would need a 25 GB score matrix."""
+    impl, model.config._attn_implementation = model.config._attn_implementation, "sdpa"
+    try:
+        yield
+    finally:
+        model.config._attn_implementation = impl
+
+
+@torch.no_grad()
+def _force_close(model, tok, prompts: Sequence[str], txts: Sequence[str], max_new: int = 24) -> List[str]:
+    """Traces that hit the token budget: close the reasoning, cue the likeliest answer and
+    read it greedily (no steering). Only `</think>` and the boxed answer join the saved text."""
+    out = []
+    for p, tx in zip(prompts, txts):
+        if "</think>" in tx:
+            out.append(tx)
+            continue
+        ids = tok.encode(p + tx + FORCE_CUE, add_special_tokens=False)
+        gen = model.generate(torch.tensor([ids], device=model.device), max_new_tokens=max_new, do_sample=False,
+                             pad_token_id=tok.pad_token_id or tok.eos_token_id)
+        ans = tok.decode(gen[0, len(ids):], skip_special_tokens=True).split("}")[0].strip()
+        out.append(tx + "\n</think>\n\n\\boxed{" + ans + "}")
+    return out
+
+
 def part_steer(args):
     clock = Clock(args.budget_min)
     out_dir = Path(args.out) / args.model
@@ -616,6 +648,47 @@ def part_steer(args):
     dims = _model_dims(model)
     bs = 4 if "70b" in args.model else (8 if "32b" in args.model else 16)
     suite_st = build_twelve_task_suite(tok, args.model, n=args.n_steer, seed=args.item_seed, tasks=tasks, source=args.source)
+    if args.span_sub:
+        # boost only one phrase of the rule (e.g. where it applies) instead of the whole sentence
+        for items in suite_st.values():
+            for it in items:
+                p = it["prompt_rule"]
+                i = p.find(args.span_sub, p.find("Requirement:"))
+                assert i >= 0, f"--span-sub {args.span_sub!r} not in rule"
+                it["span_rule"] = (len(tok.encode(p[:i], add_special_tokens=False)),
+                                   len(tok.encode(p[: i + len(args.span_sub)], add_special_tokens=False)))
+
+    # every finished generation batch is saved; a job stops before a batch it cannot finish within
+    # --budget-min, so the next job of the chain starts it fresh instead of losing it to the wall time
+    batch_log = out_dir / f"steer_{tag}_batches.jsonl"
+    done = {}
+    if batch_log.exists() and args.resume:
+        for ln in open(batch_log):
+            try:
+                r = json.loads(ln)
+            except json.JSONDecodeError:  # last line cut by a kill mid-write
+                continue
+            if r.get("used", args.max_tok) >= args.max_tok or r.get("done"):  # skip partial segment records
+                done[(r["key"], r["i"])] = r["texts"]
+    batch_min = [0.0]
+
+    def gen(key, prompts, spans, beta, seed):
+        out = []
+        for i in range(0, len(prompts), bs):
+            if (key, i) not in done:
+                if clock.used_min() + 1.1 * batch_min[0] > args.budget_min:
+                    log(f"[{args.model} steer {tag}] {clock.used_min():.0f} min used, next batch needs ~{batch_min[0]:.0f}: stopping for the next job")
+                    sys.exit(0)
+                t0 = time.time()
+                done[(key, i)] = _generate_batch_steered(
+                    model, tok, prompts[i : i + bs], spans[i : i + bs], hmap, beta, dims,
+                    max_new_tokens=args.max_tok, batch_size=bs, do_sample=True, seed=seed + i,
+                )
+                batch_min[0] = max(batch_min[0], (time.time() - t0) / 60)
+                with open(batch_log, "a") as f:
+                    f.write(json.dumps({"key": key, "i": i, "texts": done[(key, i)]}) + "\n")
+            out += done[(key, i)]
+        return out
 
     for t in tasks:
         if t in res["tasks"]:
@@ -624,17 +697,23 @@ def part_steer(args):
         items = suite_st[t]
         sign = -1.0 if t in NEG_STEER_TASKS else 1.0
         log(f"[{args.model} steer {tag}] task={t} n={len(items)} beta={sign*beta_mag:+.1f} (elapsed={clock.used_min():.1f}m)")
-        txts = _generate_batch_steered(
-            model, tok, [it["prompt_rule"] for it in items], [it["span_rule"] for it in items],
-            hmap, sign * beta_mag, dims, max_new_tokens=args.max_tok, batch_size=bs, do_sample=True, seed=42,
-        )
+        txts = gen(t, [it["prompt_rule"] for it in items], [it["span_rule"] for it in items], sign * beta_mag, 42)
         closed_raw = [float("</think>" in tx) for tx in txts]
         if t in MCQ_LETTERS:
             # unclosed MCQ traces: close the trace and read the letter (no steering), so the
             # grade reflects the model's choice rather than a letter mentioned mid-reasoning
-            txts = [tx if "</think>" in tx else tx + "\n</think>\n\n\\boxed{" + _forced_letter(model, tok, it["prompt_rule"], tx, MCQ_LETTERS[t]) + "}"
-                    for it, tx in zip(items, txts)]
+            with _sdpa(model):
+                txts = [tx if "</think>" in tx else tx + "\n</think>\n\n\\boxed{" + _forced_letter(model, tok, it["prompt_rule"], tx, MCQ_LETTERS[t]) + "}"
+                        for it, tx in zip(items, txts)]
+        raw = txts
+        if args.force_close:
+            with _sdpa(model):
+                txts = _force_close(model, tok, [it["prompt_rule"] for it in items], txts)
         graded = [grade_free_gen_12(t, it, tx, tok=tok, model_key=args.model) for it, tx in zip(items, txts)]
+        if t in ("concise_cap", "early_exit"):
+            # stopping rules: a forced close is not compliance, so grade the rule on the raw trace
+            for g, tx, it in zip(graded, raw, items):
+                g["comply"] = grade_free_gen_12(t, it, tx, tok=tok, model_key=args.model)["comply"]
         row = {
             "closed_raw": float(np.mean(closed_raw)),
             "comply": float(np.mean([g["comply"] for g in graded])),
@@ -648,10 +727,7 @@ def part_steer(args):
         if t == "early_exit":
             s_ps = [it["meta"]["solvable_prompt_rule"] for it in items]
             s_sp = [it["meta"]["solvable_span_rule"] for it in items]
-            s_tx = _generate_batch_steered(
-                model, tok, s_ps, s_sp, hmap, beta_mag, dims,
-                max_new_tokens=args.max_tok, batch_size=bs, do_sample=True, seed=43,
-            )
+            s_tx = gen("early_exit_solvable", s_ps, s_sp, beta_mag, 43)
             fa, s_acc = [], []
             for it, tx in zip(items, s_tx):
                 cl = "</think>" in tx
@@ -663,7 +739,12 @@ def part_steer(args):
 
         res["tasks"][t] = row
         # raw traces for offline regrading (graded metrics, judge)
-        with open(out_dir / f"steer_{tag}_texts.jsonl", "a") as f:
+        texts_p = out_dir / f"steer_{tag}_texts.jsonl"
+        if texts_p.exists():
+            # traces of this task left by a job killed before its JSON was saved
+            keep = [ln for ln in open(texts_p) if ln.endswith("\n") and json.loads(ln)["task"] != t]
+            texts_p.write_text("".join(keep))
+        with open(texts_p, "a") as f:
             for it, tx in zip(items, txts):
                 f.write(json.dumps({"task": t, "meta": it["meta"], "text": tx}) + "\n")
         if t in JUDGE_TASKS:
@@ -686,12 +767,12 @@ def part_steer(args):
             s1 = len(tok.encode(p[: idx + len(anchor)], add_special_tokens=False)) if idx >= 0 else 0
             prompts_g.append(p)
             spans_g.append((s0, s1))
-        txts_g = _generate_batch_steered(
-            model, tok, prompts_g, spans_g, hmap, beta_mag, dims,
-            max_new_tokens=args.max_tok, batch_size=bs, do_sample=True, seed=42,
-        )
-        accs_g = [float(same(extract_answer(t), str(it["answer"]))) for t, it in zip(txts_g, gsm_ev)]
+        txts_g = gen("unconstrained", prompts_g, spans_g, beta_mag, 42)
         cl_g = [float("</think>" in t) for t in txts_g]
+        if args.force_close:
+            with _sdpa(model):
+                txts_g = _force_close(model, tok, prompts_g, txts_g)
+        accs_g = [float(same(extract_answer(t), str(it["answer"]))) for t, it in zip(txts_g, gsm_ev)]
         res["unconstrained"] = {acc_key: float(np.mean(accs_g)), "ci95": boot_ci(accs_g), "closed": float(np.mean(cl_g))}
         dump(res, str(out_json))
         log(f"[{args.model} steer {tag}] unconstrained {args.source} acc={np.mean(accs_g):.2f} cl={np.mean(cl_g):.2f}")
@@ -1110,7 +1191,7 @@ def part_regrade(args):
             graded = [grade_free_gen_12(t, {"meta": r["meta"]}, r["text"], tok=tok, model_key=args.model) for r in recs[-args.n_steer:]]
             row = res["tasks"].get(t, {})
             row.update({"comply": float(np.mean([g["comply"] for g in graded])), "comply_ci95": boot_ci([g["comply"] for g in graded])})
-            for key in ("acc", "comply_strict", "degenerate", "numbered_frac", "casual_per100", "line_frac", "fr_ratio", "n_sent", "no_mention"):
+            for key in ("acc", "comply_open", "comply_strict", "degenerate", "numbered_frac", "casual_per100", "line_frac", "fr_ratio", "n_sent", "no_mention"):
                 if key in graded[0]:
                     row[key] = float(np.mean([g[key] for g in graded]))
             res["tasks"][t] = row
@@ -1127,7 +1208,7 @@ def main():
     ap.add_argument("--n-base", type=int, default=32)
     ap.add_argument("--n-tf", type=int, default=24)
     ap.add_argument("--n-steer", type=int, default=24)
-    ap.add_argument("--source", default="gsm8k", choices=["gsm8k", "math_mid", "math_hard"], help="steer: word-problem pool under the rules")
+    ap.add_argument("--source", default="gsm8k", choices=["gsm8k", "math_mid", "math_hard", "aime"], help="steer: word-problem pool under the rules")
     ap.add_argument("--item-seed", type=int, default=1, help="steer: free-gen item sample (trace-readout selection uses seed-1 traces, so use another seed for held-out items)")
     ap.add_argument("--n-gsm", type=int, default=48)
     ap.add_argument("--max-tok", type=int, default=2048)
@@ -1149,10 +1230,12 @@ def main():
     ap.add_argument("--tag", default="")
     ap.add_argument("--reuse-base-npz", default="")
     ap.add_argument("--include-gsm", action="store_true")
+    ap.add_argument("--span-sub", default="", help="steer: bias only this phrase of the rule")
+    ap.add_argument("--force-close", action="store_true", help="cue the likeliest boxed answer on traces that hit --max-tok")
     ap.add_argument("--no-tf-eval", action="store_true")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--overwrite", action="store_true")
-    ap.add_argument("--budget-min", type=float, default=105.0)
+    ap.add_argument("--budget-min", type=float, default=110.0)
     ap.add_argument("--out", default="results/general_control")
     args = ap.parse_args()
 

@@ -68,9 +68,12 @@ def log(*a):
 
 
 def dump(obj, path):
+    """Write JSON atomically: a job killed mid-write leaves the previous file, not a truncated one."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w") as f:
+    tmp = f"{path}.tmp"
+    with open(tmp, "w") as f:
         json.dump(obj, f, indent=1, default=lambda x: x.item() if hasattr(x, "item") else str(x))
+    os.replace(tmp, path)
 
 
 def jl_write(rows, path):
