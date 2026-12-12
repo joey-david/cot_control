@@ -47,7 +47,13 @@ MODELS = {
     "qwen2.5-32b-base": f"{DS}/Qwen/Qwen2.5-32B",
     "qwen2.5-32b-inst": f"{DS}/Qwen/Qwen2.5-32B-Instruct",
     "qwen2.5-7b-inst": f"{DS}/Qwen/Qwen2.5-7B-Instruct",
+    # non-Qwen 50-120B reasoning models, screened as the large non-Qwen family
+    "glm4.5-air": f"{DS}/zai-org/GLM-4.5-Air",
+    "hunyuan-a13b": f"{DS}/tencent/Hunyuan-A13B-Instruct",
 }
+
+# chat templates that take enable_thinking and leave the <think> tag for us to open
+THINK_TEMPLATE = ("glm4.5-air", "hunyuan-a13b")
 
 SEED = 0
 
@@ -94,6 +100,7 @@ def is_think_model(model_key):
         (model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst"))
         or model_key in ("olmo3-7b-think", "olmo3-7b-think-sft", "olmo3-7b-think-dpo", "olmo3-32b-think", "qwq-32b")
         or model_key.startswith("r1-")
+        or model_key in THINK_TEMPLATE
     )
 
 
@@ -104,7 +111,7 @@ def build_prompt(tok, user_msg, model_key, system_msg="", thinking=True):
         msgs.append({"role": "system", "content": system_msg})
     msgs.append({"role": "user", "content": user_msg})
 
-    if model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst"):
+    if (model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst")) or model_key in THINK_TEMPLATE:
         p = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=thinking)
         if thinking and not p.rstrip().endswith("<think>"):
             p = p + "<think>\n"

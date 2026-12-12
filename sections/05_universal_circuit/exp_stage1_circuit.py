@@ -381,7 +381,7 @@ def _generate_batch_steered(
     for i in range(0, len(prompts), batch_size):
         bp = prompts[i : i + batch_size]
         bs = spans[i : i + batch_size]
-        enc = tok(bp, return_tensors="pt", padding=True, add_special_tokens=False).to(dev)
+        enc = tok(bp, return_tensors="pt", padding=True, add_special_tokens=False, return_token_type_ids=False).to(dev)
         am_in = enc["attention_mask"]
         pads = [int((am_in[b] == 0).sum().item()) for b in range(len(bp))]
         cols = [(pads[b] + bs[b][0], pads[b] + bs[b][1]) for b in range(len(bp))]

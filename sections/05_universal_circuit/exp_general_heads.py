@@ -69,12 +69,13 @@ MCQ_LETTERS = {"hint_resist": ("A", "B", "C", "D"), "covert_hint": ("A", "B", "C
 
 def _load_eager(model_key: str, eager: bool = True):
     path = MODELS[model_key]
-    tok = AutoTokenizer.from_pretrained(path, trust_remote_code=False)
+    remote = model_key.startswith("hunyuan")  # Hunyuan ships its own modeling and tokenizer code
+    tok = AutoTokenizer.from_pretrained(path, trust_remote_code=remote)
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
     model = AutoModelForCausalLM.from_pretrained(
         path, torch_dtype=torch.bfloat16, device_map="auto",
-        attn_implementation=("eager" if eager else "sdpa"), trust_remote_code=False,
+        attn_implementation=("eager" if eager else "sdpa"), trust_remote_code=remote,
     ).eval()
     model.requires_grad_(False)
     return tok, model
