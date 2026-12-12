@@ -746,7 +746,6 @@ PARETO_RUNS = (
     [("qwen3-32b", "gsm8k", "AtP-selected", k, 4, t) for k, t in [(0, "natural"), (8, "atptr_mean_b4_8_b4"), (16, "atptr_mean_b4_16_b4"),
                                                                     (32, "atptr_mean_b4_32_b4"), (64, "atptr_mean_b4_64_b4")]]
     + [("qwen3-32b", "gsm8k", "AtP, first token", k, 4, f"atp_mean_b4_{k}_b4") for k in (8, 16, 32, 64, 128)]
-    + [("qwen3-32b", "gsm8k", "IG", k, 4, f"gen_ratio_k{k}") for k in (16, 32, 64, 128, 256)]
     + [("qwen3-32b", "gsm8k", "Random", k, 4, t) for k, t in [(16, "atp_rnd_b4_16_b4"), (32, "atp_rnd_b4_32_b4"), (64, "atp_rnd_b4_64_b4"), (256, "random_k256")]]
     + [("qwen3-32b", "gsm8k", "Dose (32 heads)", 32, b, t) for b, t in [(0, "natural_s7n48"), (2, "atptr32_s7n48_b2"), (4, "atptr32_s7n48"),
                                                                          (8, "atptr32_s7n48_b8"), (12, "atptr32_s7n48_b12"), (16, "atptr32_s7n48_b16")]]
@@ -754,7 +753,6 @@ PARETO_RUNS = (
        for k, t in [(0, nat), (16, f"atptr16_{pre}"), (32, f"atptr32_{pre}"), (64, f"atptr64_{pre}")]]
     + [("r1-llama-70b", "gsm8k", "Greedy-selected", k, 4, t) for k, t in [(0, "natural"), (8, "greedy_mean_b4_8_b4"), (16, "greedy_mean_b4_16_b4"),
                                                                         (32, "greedy_mean_b4_32_b4")]]
-    + [("r1-llama-70b", "gsm8k", "IG", k, 4, f"gen_ratio_k{k}") for k in (128, 256)]
     + [("r1-llama-70b", "gsm8k", "Random", k, 4, f"greedy_mean_b4_rnd_{k}_b4") for k in (16, 32)]
     + [("r1-llama-70b", "gsm8k", "Dose (32 heads)", 32, b, t) for b, t in [(0, "natural"), (2, "greedy_mean_b4_32_b2"), (4, "greedy_mean_b4_32_b4"),
                                                                             (8, "greedy_mean_b4_32_b8")]]
@@ -815,7 +813,7 @@ def plot_fig14_heads_tradeoff(model="qwen3-32b"):
     Left: head-selection methods on GSM8K. Right: AtP heads on harder problems."""
     rows = [r for r in pareto_points() if r["model"] == model and r["method"] != "Dose (32 heads)"]
     nat = next(r for r in rows if r["source"] == "gsm8k" and r["k"] == 0)
-    methods = {SEL[model]: C["blue"], "AtP, first token": C["gold"], "IG": C["teal"], "Random": C["rnd"]}
+    methods = {SEL[model]: C["blue"], "AtP, first token": C["gold"], "Random": C["rnd"]}
     tiers = {"math_hard": C["purple"], "aime": C["red"]}
     fig, axs = plt.subplots(2, 2, figsize=(7.4, 5.0), sharex=True)
     for row, key in enumerate(("comply", "acc")):
@@ -889,6 +887,52 @@ def plot_fig16_tier_heads():
         tag(a, "abc"[i])
     fig.subplots_adjust(wspace=0.28, bottom=0.2)
     save_fig(fig, "fig16_tier_heads")
+
+
+def plot_fig23_k_beta_landscape(model="qwen3-32b"):
+    """Fig 23: the steering landscape on the (heads, beta) plane, GSM8K. Filled dots: measured
+    runs (the k sweep at beta=4 and the beta sweep at 32 heads); hollow dots: the grid still to run.
+    Dotted diagonals join settings with the same total bias k*beta."""
+    rows = [r for r in pareto_points() if r["model"] == model and r["source"] == "gsm8k"
+            and r["method"] in (SEL[model], "Dose (32 heads)") and r["k"] > 0 and r["beta"] > 0]
+    pts = {}
+    for r in rows:  # (32, 4) is in both sweeps: keep the N=48 dose run
+        if (r["k"], r["beta"]) not in pts or r["n"] > pts[(r["k"], r["beta"])]["n"]:
+            pts[(r["k"], r["beta"])] = r
+    nat = next(r for r in pareto_points() if r["model"] == model and r["source"] == "gsm8k" and r["k"] == 0)
+    ks, bs = (1, 2, 4, 8, 16, 32, 64, 128), (1, 2, 4, 8, 16)
+    metrics = [("comply", "Compliance (10 tasks)"), ("acc", "Accuracy under the rule"), ("unc", "Accuracy, no rule")]
+    fig, axs = plt.subplots(1, 3, figsize=(10.4, 3.2), sharey=True)
+    for ax, (key, title) in zip(axs, metrics):
+        for kb in (32, 128, 512):  # iso total-bias diagonals, labelled along the top edge
+            xs = np.array([0.7, 180.0])
+            ax.plot(xs, kb / xs, color=C["rnd"], lw=0.7, ls=":", zorder=0)
+            ax.text(kb / 21.0, 21.0, f"$k\\beta{{=}}{kb}$", fontsize=5.8, color=C["grey"], ha="center", va="center",
+                    bbox=dict(fc="white", ec="none", pad=0.4))
+        gk, gb = np.meshgrid(ks, bs)
+        todo = [(k, b) for k, b in zip(gk.ravel(), gb.ravel()) if (k, b) not in pts]
+        ax.scatter(*zip(*todo), s=14, facecolor="white", edgecolor=C["rnd"], lw=0.7, zorder=1)
+        vals = np.array([pts[p][key] for p in pts])
+        sc = ax.scatter([p[0] for p in pts], [p[1] for p in pts], c=vals, cmap="Blues", vmin=0.2, vmax=1.0,
+                        s=70, edgecolor=C["ink"], lw=0.5, zorder=3)
+        for p, v in zip(pts, vals):
+            above = p[1] == 4  # the k sweep labels above its dots, the beta column to the right
+            ax.text(p[0] * (1 if above else 1.22), p[1] * (1.25 if above else 1), f"{v:.2f}", fontsize=6.0,
+                    ha="center" if above else "left", va="bottom" if above else "center", color=C["ink"], zorder=4)
+        ax.set_xscale("log", base=2)
+        ax.set_yscale("log", base=2)
+        ax.set_xticks(ks, [str(k) for k in ks])
+        ax.set_yticks(bs, [str(b) for b in bs])
+        ax.minorticks_off()
+        ax.set_xlim(0.7, 180)
+        ax.set_ylim(0.75, 26)
+        ax.set_xlabel("Heads steered $k$")
+        ax.set_title(f"{title}\n(no steering: {nat[key]:.2f})", fontsize=8.4)
+    axs[0].set_ylabel("Bias $\\beta$")
+    fig.colorbar(sc, ax=axs, fraction=0.025, pad=0.02)
+    for ax, t in zip(axs, "abc"):
+        tag(ax, t)
+    save_fig(fig, "fig23_k_beta_landscape")
 
 
 def plot_fig17_dose():
@@ -1078,7 +1122,7 @@ def write_pareto_3d():
     """Interactive 3D view (heads x accuracy x compliance) of every point, as a standalone HTML page."""
     import plotly.graph_objects as go
 
-    cols = {"AtP-selected": C["blue"], "Greedy-selected": C["blue"], "AtP, first token": C["gold"], "IG": C["teal"], "Random": C["grey"],
+    cols = {"AtP-selected": C["blue"], "Greedy-selected": C["blue"], "AtP, first token": C["gold"], "Random": C["grey"],
             "Dose (32 heads)": C["purple"]}
     dash = {"gsm8k": "solid", "math_hard": "dash", "aime": "dot"}
     fig = go.Figure()
@@ -1124,5 +1168,6 @@ if __name__ == "__main__":
     plot_fig19_hint()
     plot_fig20_opener()
     plot_fig21_head_layers()
+    plot_fig23_k_beta_landscape()
     write_pareto_table()
     write_pareto_3d()
