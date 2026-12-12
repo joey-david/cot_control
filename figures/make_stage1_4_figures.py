@@ -1010,6 +1010,44 @@ def plot_fig20_opener():
     save_fig(fig, "fig20_opener")
 
 
+def _atptr_mean_scores(model):
+    """Cross-tier AtP head scores (trace readout, beta=4), as in exp_general_heads._atp_general_scores;
+    the top-k of this map are exactly the saved atptr_mean_b4_k sets."""
+    tiers = []
+    for _, tl in GC_TIERS.values():
+        maps = []
+        for t in tl:
+            z = np.load(GC / model / f"atptr_{t}.npz")
+            m = z["score"][list(z["betas"]).index(4)].astype(float)
+            if np.abs(m).max() > 0:
+                maps.append(m / (np.abs(m).mean() + 1e-12))
+        if maps:
+            tiers.append(np.mean(maps, axis=0))
+    return np.stack(tiers).mean(axis=0)
+
+
+def plot_fig21_head_layers(model="qwen3-32b", ks=(4, 8, 16, 32, 64, 128, 256, 512), bw=2.0):
+    """Fig 21: where the top-k AtP heads sit in depth, one smoothed density per k (Gaussian kernel, bw layers)."""
+    score = _atptr_mean_scores(model)
+    n_layers, n_heads = score.shape
+    order = np.argsort(-score.ravel())
+    grid = np.linspace(0, n_layers - 1, 400)
+    cols = plt.cm.Blues(np.linspace(0.35, 1.0, len(ks)))
+    fig, ax = plt.subplots(figsize=(6.4, 2.8))
+    ax.axhline(1 / n_layers, color=C["grey"], lw=0.8, ls=":", label="uniform")
+    for k, col in zip(ks, cols):
+        layers = order[:k] // n_heads
+        dens = np.exp(-0.5 * ((grid[:, None] - layers[None, :]) / bw) ** 2).sum(axis=1)
+        dens /= np.trapezoid(dens, grid)
+        ax.plot(grid, dens, color=col, lw=1.8, label=f"{k}")
+    ax.set_xlim(0, n_layers - 1)
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel(f"Layer (of {n_layers})")
+    ax.set_ylabel("Share of selected heads")
+    ax.legend(title="Heads selected", ncol=3, fontsize=6.8, title_fontsize=7, loc="upper left", frameon=False)
+    save_fig(fig, "fig21_head_layers")
+
+
 def write_pareto_table():
     """Appendix table: every point in Figs 14-17 with its settings."""
     lines = [r"\begin{tabular}{llllrrrrr}", r"\toprule",
@@ -1074,5 +1112,6 @@ if __name__ == "__main__":
     plot_fig18_safety()
     plot_fig19_hint()
     plot_fig20_opener()
+    plot_fig21_head_layers()
     write_pareto_table()
     write_pareto_3d()
