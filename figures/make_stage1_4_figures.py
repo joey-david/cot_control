@@ -729,11 +729,12 @@ def _run(model: str, tag: str):
         if (d / f"steer_{t}.json").exists():
             r = json.load(open(d / f"steer_{t}.json"))
             meta = meta or r
-            tasks.update({k: (v["comply"], v["acc"]) for k, v in r["tasks"].items()})
+            tasks.update({k: (v["comply"], v["acc"], r["n_steer"]) for k, v in r["tasks"].items()})
             unc = next((v for k, v in r.get("unconstrained", {}).items() if k.endswith("_acc")), unc)
     fm = d / f"steer_{tag[:-3] if tag.endswith('_b4') else tag}_mcq.json"
     if fm.exists():
-        tasks.update({k: (v["comply"], v["acc"]) for k, v in json.load(open(fm))["tasks"].items() if k in MCQ_TASKS})
+        r = json.load(open(fm))
+        tasks.update({k: (v["comply"], v["acc"], r["n_steer"]) for k, v in r["tasks"].items() if k in MCQ_TASKS})
     return (tasks, unc, meta) if meta else None
 
 
@@ -762,6 +763,14 @@ PARETO_RUNS = (
 )
 
 
+def _mean_se(ps, ns):
+    """Standard error of a mean of per-task rates, task t measured on ns[t] items. Agresti-Coull
+    shrinkage keeps a rate of 0 or 1 from claiming zero variance."""
+    n = np.asarray(ns, dtype=float)
+    pt = (np.asarray(ps) * n + 2) / (n + 4)
+    return float(np.sqrt(np.sum(pt * (1 - pt) / (n + 4))) / len(ps))
+
+
 def pareto_points():
     """One row per configuration: means over the 10 shared tasks (compliance) and over the 7
     math-solving tasks (accuracy under the rule), per-tier compliance, no-rule accuracy and N."""
@@ -772,9 +781,13 @@ def pareto_points():
             continue
         tasks, unc, meta = run
         ct = [t for t in tasks if t not in OWN_ITEMS]
+        at = [t for t in ACC_TASKS if t in tasks]
+        n = meta.get("n_steer")
         rows.append(dict(
-            model=model, source=src, method=method, k=k, beta=0 if k == 0 else beta, tag=tag, n=meta.get("n_steer"),
-            comply=float(np.mean([tasks[t][0] for t in ct])), acc=float(np.mean([tasks[t][1] for t in ACC_TASKS if t in tasks])),
+            model=model, source=src, method=method, k=k, beta=0 if k == 0 else beta, tag=tag, n=n,
+            comply=float(np.mean([tasks[t][0] for t in ct])), acc=float(np.mean([tasks[t][1] for t in at])),
+            comply_se=_mean_se([tasks[t][0] for t in ct], [tasks[t][2] for t in ct]),
+            acc_se=_mean_se([tasks[t][1] for t in at], [tasks[t][2] for t in at]),
             unc=unc, tiers={tl: float(np.mean([tasks[t][0] for t in ts if t in tasks])) for tl, ts in GC_TIERS.values()},
             tasks={t: tasks[t][0] for t in tasks},
         ))
@@ -787,7 +800,9 @@ NONE_K = 4  # x position of the unsteered run on the log2 head axis
 def _k_line(ax, pts, key, color, label, ls="-"):
     """One arm against heads steered: dotted from no steering to the first head set, solid after."""
     pts = sorted(pts, key=lambda r: r["k"])
-    xs, ys = [max(r["k"], NONE_K) for r in pts], [r[key] for r in pts]
+    xs, ys = [max(r["k"], NONE_K) for r in pts], np.array([r[key] for r in pts])
+    half = 1.96 * np.array([r[f"{key}_se"] for r in pts])
+    ax.fill_between(xs, ys - half, ys + half, color=color, alpha=0.13, lw=0, zorder=0)
     split = 1 if pts[0]["k"] == 0 else 0
     if split:
         ax.plot(xs[:2], ys[:2], color=color, lw=1.2, ls=":")
@@ -802,7 +817,7 @@ def plot_fig14_heads_tradeoff(model="qwen3-32b"):
     nat = next(r for r in rows if r["source"] == "gsm8k" and r["k"] == 0)
     methods = {SEL[model]: C["blue"], "AtP, first token": C["gold"], "IG": C["teal"], "Random": C["rnd"]}
     tiers = {"math_hard": C["purple"], "aime": C["red"]}
-    fig, axs = plt.subplots(2, 2, figsize=(7.4, 5.0), sharex=True, sharey="row")
+    fig, axs = plt.subplots(2, 2, figsize=(7.4, 5.0), sharex=True)
     for row, key in enumerate(("comply", "acc")):
         for method, col in methods.items():
             pts = [r for r in rows if r["source"] == "gsm8k" and r["method"] == method and r["k"] > 0]
@@ -818,8 +833,9 @@ def plot_fig14_heads_tradeoff(model="qwen3-32b"):
         ax.minorticks_off()
     for ax in axs[1]:
         ax.set_xlabel("Heads steered ($\\beta{=}4$)")
-    axs[0, 0].set_ylim(0.1, 0.8)
-    axs[1, 0].set_ylim(0.2, 1.0)
+    for ax in axs[0]:
+        ax.set_ylim(0.1, 0.85)
+    axs[0, 1].tick_params(labelleft=False)  # compliance shares one scale; accuracy gets one per panel
     axs[0, 0].set_ylabel("Compliance (10 tasks)")
     axs[1, 0].set_ylabel("Accuracy under the rule\n(7 math tasks)")
     axs[0, 0].set_title("Head selection (GSM8K)")
