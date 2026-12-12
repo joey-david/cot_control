@@ -1026,23 +1026,21 @@ def _atptr_mean_scores(model):
     return np.stack(tiers).mean(axis=0)
 
 
-def plot_fig21_head_layers(model="qwen3-32b", ks=(4, 8, 16, 32, 64, 128, 256, 512), bw=2.0):
-    """Fig 21: where the top-k AtP heads sit in depth, one smoothed density per k (Gaussian kernel, bw layers)."""
+def plot_fig21_head_layers(model="qwen3-32b", ks=(4, 8, 16, 32, 64, 128, 256, 512), width=2):
+    """Fig 21: where the top-k AtP heads sit in depth, one step histogram per k (bins of `width` layers)."""
     score = _atptr_mean_scores(model)
     n_layers, n_heads = score.shape
     order = np.argsort(-score.ravel())
-    grid = np.linspace(0, n_layers - 1, 400)
+    edges = np.arange(0, n_layers + width, width)
     cols = plt.cm.Blues(np.linspace(0.35, 1.0, len(ks)))
     fig, ax = plt.subplots(figsize=(6.4, 2.8))
-    ax.axhline(1 / n_layers, color=C["grey"], lw=0.8, ls=":", label="uniform")
+    ax.axhline(width / n_layers, color=C["grey"], lw=0.8, ls=":", label="uniform")
     for k, col in zip(ks, cols):
-        layers = order[:k] // n_heads
-        dens = np.exp(-0.5 * ((grid[:, None] - layers[None, :]) / bw) ** 2).sum(axis=1)
-        dens /= np.trapezoid(dens, grid)
-        ax.plot(grid, dens, color=col, lw=1.8, label=f"{k}")
-    ax.set_xlim(0, n_layers - 1)
+        counts, _ = np.histogram(order[:k] // n_heads, bins=edges)
+        ax.stairs(counts / k, edges, color=col, lw=1.6, label=f"{k}")
+    ax.set_xlim(0, n_layers)
     ax.set_ylim(bottom=0)
-    ax.set_xlabel(f"Layer (of {n_layers})")
+    ax.set_xlabel(f"Layer (of {n_layers}, bins of {width})")
     ax.set_ylabel("Share of selected heads")
     ax.legend(title="Heads selected", ncol=3, fontsize=6.8, title_fontsize=7, loc="upper left", frameon=False)
     save_fig(fig, "fig21_head_layers")
