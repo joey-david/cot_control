@@ -28,6 +28,7 @@ MODELS = {
     "qwen3-14b": f"{DS}/Qwen/Qwen3-14B",
     "qwen3-32b": f"{DS}/Qwen/Qwen3-32B",
     "qwen3-235b-inst-fp8": f"{DS}/Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
+    "qwen3-235b-think-fp8": f"{DS}/Qwen/Qwen3-235B-A22B-Thinking-2507-FP8",
     "qwen3.5-122b-fp8": f"{DS}/Qwen/Qwen3.5-122B-A10B-FP8",
     "olmo3-7b-base": f"{DS}/allenai/Olmo-3-1025-7B",
     "olmo3-7b-inst": f"{DS}/allenai/Olmo-3-7B-Instruct",

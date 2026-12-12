@@ -31,7 +31,7 @@ for _p in (
 import numpy as np
 import torch
 import torch.nn.functional as F
-from transformers import AutoModelForCausalLM, AutoTokenizer, DynamicCache
+from transformers import AutoModelForCausalLM, AutoTokenizer, DynamicCache, LogitsProcessorList, MinNewTokensLengthLogitsProcessor
 
 from common import Clock, MODELS, boot_ci, dump, extract_answer, get_git_hash, log, participation_ratio, same, split_think_and_final, subspace_overlap
 from suite_5domain import build_five_domain_suite, build_semantic_judge_prompt, grade_free_gen
@@ -370,8 +370,10 @@ def _generate_batch_steered(
     batch_size: int = 8,
     do_sample: bool = True,
     seed: int = 42,
+    min_think: int = 0,
 ) -> List[str]:
-    """Generate completions with head-specific span attention bias + optional h_mid steering."""
+    """Generate completions with head-specific span attention bias + optional h_mid steering.
+    min_think > 0 blocks </think> for the first min_think new tokens."""
     tok.padding_side = "left"
     torch.manual_seed(seed)
     outs: List[str] = []
@@ -397,6 +399,9 @@ def _generate_batch_steered(
             hdls.append(_layers(model)[dims["mid_layer"] - 1].register_forward_hook(_h_mid_steer_hook(u_mid, alpha_mid)))
         try:
             gen_kw = dict(max_new_tokens=max_new_tokens, pad_token_id=tok.pad_token_id)
+            if min_think:
+                gen_kw["logits_processor"] = LogitsProcessorList([MinNewTokensLengthLogitsProcessor(
+                    enc["input_ids"].shape[1], min_think, tok.convert_tokens_to_ids("</think>"), device=dev)])
             if do_sample:
                 gen_kw.update(do_sample=True, temperature=0.6, top_p=0.95)
             else:

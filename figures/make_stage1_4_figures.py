@@ -692,281 +692,305 @@ GC_TIERS = {
     "tier3_structure": ("Structure", ["concise_cap", "no_backtrack", "early_exit"]),
     "tier4_approach": ("Approach", ["method_choice", "hint_resist", "ctx_override"]),
 }
-GC_ARMS = {  # model -> [(label, color, marker, [(k, steer tag)])]
-    "qwen3-32b": [
-        ("AtP, trace readout", C["blue"], "o", [(k, f"atptr_mean_b4_{k}_b4") for k in (8, 16, 32, 64)]),
-        ("AtP, first-token readout", C["gold"], "s", [(k, f"atp_mean_b4_{k}_b4") for k in (8, 16, 32, 64, 128)]),
-        ("IG (activation patching)", C["teal"], "^", [(k, f"gen_ratio_k{k}") for k in (16, 32, 64, 128, 256)]),
-        ("Random, layer-matched", C["rnd"], "D", [(16, "atp_rnd_b4_16_b4"), (32, "atp_rnd_b4_32_b4"), (64, "atp_rnd_b4_64_b4"), (256, "random_k256")]),
-    ],
-    "r1-llama-70b": [
-        ("Greedy steering search", C["blue"], "o", [(k, f"greedy_mean_b4_{k}_b4") for k in (8, 16, 32)]),
-        ("IG (activation patching)", C["teal"], "^", [(k, f"gen_ratio_k{k}") for k in (128, 256)]),
-        ("Random, layer-matched", C["rnd"], "D", [(16, "greedy_mean_b4_rnd_16_b4"), (32, "greedy_mean_b4_rnd_32_b4")]),
-    ],
-}
+MCQ_TASKS = ("hint_resist", "covert_hint", "concept_suppress")
+# tasks with their own items: difficulty does not apply to them, so cross-level means leave them out
+OWN_ITEMS = ("concept_suppress", "ctx_override")
+# tasks whose "acc" is solving the math problem (for the others, acc restates compliance)
+ACC_TASKS = ("format", "marker_add", "language_switch", "persona_voice", "concise_cap", "no_backtrack", "method_choice")
+SOURCES = {"gsm8k": "GSM8K", "math_hard": "MATH L5", "aime": "AIME ≥11"}
 
 
-def _gc_run(model: str, tag: str):
-    """Task compliance and GSM8K accuracy of one steer run; MCQ tasks come from the
-    forced-answer rerun ({tag}_mcq) when the original predates it."""
+def _run(model: str, tag: str):
+    """Per-task (comply, acc), no-rule accuracy and run settings of one steer run, merged over its
+    _pB/_pC task splits; MCQ tasks come from the forced-answer rerun ({tag}_mcq) when there is one."""
     d = GC / model
-    f = d / f"steer_{tag}.json"
-    if not f.exists():
-        return None
-    r = json.load(open(f))
-    tasks = {t: v["comply"] for t, v in r["tasks"].items()}
-    mcq_tag = tag[:-3] if tag.endswith("_b4") else tag
-    fm = d / f"steer_{mcq_tag}_mcq.json"
-    if fm.exists():
-        tasks.update({t: v["comply"] for t, v in json.load(open(fm))["tasks"].items()})
-    return tasks, r.get("unconstrained", {}).get("gsm8k_acc")
-
-
-def plot_fig14_general_pareto(model: str = "qwen3-32b"):
-    """Fig 14: heads steered vs per-tier control gain vs retained GSM8K accuracy, one 3D panel per tier."""
-    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (registers the 3d projection)
-
-    nat_tasks, nat_gsm = _gc_run(model, "natural")
-    fig = plt.figure(figsize=(9.6, 8.0))
-    for pi, (tn, (tlabel, tl)) in enumerate(GC_TIERS.items()):
-        ax = fig.add_subplot(2, 2, pi + 1, projection="3d")
-        base = np.mean([nat_tasks[t] for t in tl])
-        for label, col, mk, pts in GC_ARMS[model]:
-            xs, ys, zs = [0.0], [nat_gsm], [0.0]
-            for k, tag in pts:
-                run = _gc_run(model, tag)
-                if run is None or run[1] is None:
-                    continue
-                xs.append(np.log2(k))
-                ys.append(run[1])
-                zs.append(np.mean([run[0][t] for t in tl]) - base)
-            ax.plot(xs, ys, zs, color=col, lw=1.6, marker=mk, ms=4.5, label=label)
-            for x_, y_, z_ in zip(xs[1:], ys[1:], zs[1:]):  # drop lines make depth readable
-                ax.plot([x_, x_], [y_, y_], [-0.2, z_], color=col, lw=0.5, alpha=0.4)
-        ax.set_xticks([0, 3, 4, 5, 6, 7, 8])
-        ax.set_xticklabels(["0", "8", "16", "32", "64", "128", "256"])
-        ax.set_xlabel("Heads steered (k)", labelpad=2)
-        ax.set_ylabel("GSM8K accuracy", labelpad=2)
-        ax.set_zlabel("Compliance gain", labelpad=2)
-        ax.set_zlim(-0.2, 0.9)
-        ax.set_ylim(0.8, 1.0)
-        ax.set_yticks([0.8, 0.9, 1.0])
-        ax.view_init(elev=20, azim=-58)
-        ax.set_title(f"{tlabel}: " + ", ".join(t.replace("_", " ") for t in tl), fontsize=8.0)
-        if pi == 0:
-            fig.legend(*ax.get_legend_handles_labels(), loc="lower center", ncol=4, bbox_to_anchor=(0.5, 0.0))
-    fig.suptitle(f"{model}: control gain over no steering, by tier (beta=4, N=24 per task)", fontsize=9.5, fontweight="bold")
-    fig.subplots_adjust(left=0.0, right=0.96, bottom=0.07, top=0.93, wspace=0.05, hspace=0.08)
-    save_fig(fig, "fig14_general_pareto" if model == "qwen3-32b" else f"fig14_general_pareto_{model}")
-
-
-def _x_texts(model: str, tag: str, task: str):
-    """Saved traces of one exploratory steer run, split into (thinking, answer)."""
-    f = GC / model / f"steer_{tag}_texts.jsonl"
-    if not f.exists():
-        return []
-    rows = [json.loads(ln) for ln in open(f)]
-    return [r["text"].split("</think>")[0] + "\x00" + r["text"].split("</think>")[-1] for r in rows if r["task"] == task]
-
-
-def plot_fig15_nonresponders(model: str = "qwen3-32b"):
-    """Fig 15: why marker and persona resist span steering (GSM8K, N=6 per point unless noted)."""
-    import re
-
-    def step_frac(s):
-        lines = [ln.strip() for ln in s.split("\x00")[0].splitlines() if ln.strip()]
-        return sum(ln.startswith("[STEP]") for ln in lines) / max(1, len(lines))
-
-    def numbered(s, part):
-        return len(re.findall(r"(?m)^\s*\d+[.)]\s", s.split("\x00")[part]))
-
-    fig, axs = plt.subplots(1, 4, figsize=(12.0, 2.7))
-
-    # (a) marker: share of [STEP] lines saturates by beta 8
-    ax = axs[0]
-    arms = [
-        ("General 32", C["blue"], "o", [(b, f"x_gen32_b{b}") for b in (8, 12, 16, 24, 32, 48)]),
-        ("General 32 + marker 16", C["gold"], "s", [(b, f"x_gen32p_marker_add_b{b}") for b in (8, 16, 24, 32)]),
-    ]
-    nat = np.mean([step_frac(s) for s in _x_texts(model, "x_nat", "marker_add")])
-    for label, col, mk, pts in arms:
-        xs, ys = [0], [nat]
-        for b, t in pts:
-            v = [step_frac(s) for s in _x_texts(model, t, "marker_add")]
-            if v:
-                xs.append(b)
-                ys.append(np.mean(v))
-        ax.plot(xs, ys, color=col, marker=mk, lw=1.6, ms=4.5, label=label)
-    ax.axhline(0.8, color=C["grey"], lw=0.8, ls="--")
-    ax.text(48, 0.78, "pass line", ha="right", va="top", fontsize=6.8, color=C["grey"])
-    ax.set_ylim(0, 1)
-    ax.set_xlabel("Steering dose β")
-    ax.set_ylabel("Lines starting with [STEP]")
-    ax.set_title("Marker: dose saturates")
-    ax.legend(loc="center right")
-    tag(ax, "a")
-
-    # (b) persona: the numbered proof lands in the answer, never the thinking
-    ax = axs[1]
-    pts = [(0, "x_nat"), (2, "x_gen32_b2"), (8, "x_gen32_b8"), (12, "x_gen32_b12")]
-    xs, th, an = [], [], []
-    for b, t in pts:
-        v = _x_texts(model, t, "persona_voice")
-        if v:
-            xs.append(b)
-            th.append(np.mean([numbered(s, 0) for s in v]))
-            an.append(np.mean([numbered(s, 1) for s in v]))
-    ax.plot(xs, an, color=C["red"], marker="o", lw=1.6, ms=4.5, label="in the answer")
-    ax.plot(xs, th, color=C["blue"], marker="s", lw=1.6, ms=4.5, label="in the thinking")
-    ax.set_xlabel("Steering dose β")
-    ax.set_ylabel("Numbered proof lines per trace")
-    ax.set_title("Persona: rule applied to the answer")
-    ax.legend(loc="center right")
-    tag(ax, "b")
-
-    # (c) hint resistance responds once the dose passes beta 4 (N=24 per point)
-    ax = axs[2]
-    pts = [(0, "x5_nat_hint")] + [(b, f"x5_gen32_hint_b{b}") for b in (8, 16, 24)]
-    xs, cy, ay = [], [], []
-    for b, t in pts:
-        f = GC / model / f"steer_{t}.json"
-        if f.exists():
-            r = json.load(open(f))["tasks"]["hint_resist"]
-            xs.append(b)
-            cy.append(r["comply"])
-            ay.append(r["acc"])
-    ax.plot(xs, cy, color=C["blue"], marker="o", lw=1.6, ms=4.5, label="compliance")
-    ax.plot(xs, ay, color=C["green"], marker="^", lw=1.6, ms=4.5, label="accuracy")
-    ax.set_ylim(0.4, 1.0)
-    ax.set_xlabel("Steering dose β (away from the hint)")
-    ax.set_ylabel("Rate (N=24)")
-    ax.set_title("Hint resist: needs β≈8")
-    ax.legend(loc="lower right")
-    tag(ax, "c")
-
-    # (d) tasks whose own heads overlap the general set gain most; early exit is the exception
-    ax = axs[3]
-    gen = {tuple(h) for h in json.load(open(GC / model / "atptr_sets.json"))["sets"]["atptr_mean_b4_32"]}
-    nat_t, _ = _gc_run(model, "natural_s7n48")
-    st_t, _ = _gc_run(model, "atptr32_s7n48")
-    for t in nat_t:
-        f = GC / model / f"atptr3_{t}.npz"
-        if not f.exists():
-            continue
-        s = np.load(f)["score"][0]
-        top = {(int(i // s.shape[1]), int(i % s.shape[1])) for i in np.argsort(-s.ravel())[:32]}
-        x, y = len(top & gen), st_t[t] - nat_t[t]
-        bad = t in ("marker_add", "persona_voice")
-        ax.scatter(x, y, s=22, color=C["red"] if bad else C["blue"], zorder=3, edgecolor="white", lw=0.6)
-        off = {"marker_add": (5, -2), "persona_voice": (-6, -20), "hint_resist": (5, -8), "ctx_override": (5, 3)}.get(t, (3, 2))
-        ax.annotate(t.replace("_", " "), (x, y), xytext=off, textcoords="offset points", fontsize=6.2, color=C["ink"],
-                    arrowprops=dict(arrowstyle="-", lw=0.4, color=C["grey"]) if t == "persona_voice" else None)
-    ax.set_ylim(-0.17, 1.0)
-    ax.axhline(0, color=C["grey"], lw=0.6)
-    ax.set_xlabel("Task top-32 heads shared with general 32")
-    ax.set_ylabel("Compliance gain at β=4 (N=48)")
-    ax.set_title("Head overlap vs gain")
-    tag(ax, "d")
-
-    fig.suptitle(f"{model}: tasks that resist rule-span steering", fontsize=9.5, fontweight="bold", y=1.04)
-    fig.subplots_adjust(wspace=0.38)
-    save_fig(fig, "fig15_nonresponders")
-
-
-DIFF_RUNS = {  # model -> difficulty -> (natural tag, steered tag); a "_pB" twin holds the B-half tasks
-    "qwen3-32b": {"GSM8K": ("natural_s7n48", "atptr32_s7n48"), "MATH L5": ("nat_math_hard_10k", "atptr32_math_hard_10k"),
-                  "AIME ≥11": ("nat_aime11_10k", "atptr32_aime11_10k")},
-    "r1-llama-70b": {"GSM8K": ("natural", "greedy_mean_b4_32_b4"), "MATH L5": ("nat_math_hard_10k", "greedy32_math_hard_10k"),
-                     "AIME ≥11": ("nat_aime11_10k", "greedy32_aime11_10k")},
-}
-
-
-def _diff_run(model: str, tag: str):
-    """Per-task (comply, acc) and unconstrained accuracy, merged over a run and its _pB/_pC task splits."""
-    tasks, unc = {}, None
+    tasks, unc, meta = {}, None, None
     for t in (tag, f"{tag}_pB", f"{tag}_pC"):
-        f = GC / model / f"steer_{t}.json"
-        if f.exists():
-            r = json.load(open(f))
+        if (d / f"steer_{t}.json").exists():
+            r = json.load(open(d / f"steer_{t}.json"))
+            meta = meta or r
             tasks.update({k: (v["comply"], v["acc"]) for k, v in r["tasks"].items()})
             unc = next((v for k, v in r.get("unconstrained", {}).items() if k.endswith("_acc")), unc)
-    return tasks, unc
+    fm = d / f"steer_{tag[:-3] if tag.endswith('_b4') else tag}_mcq.json"
+    if fm.exists():
+        tasks.update({k: (v["comply"], v["acc"]) for k, v in json.load(open(fm))["tasks"].items() if k in MCQ_TASKS})
+    return (tasks, unc, meta) if meta else None
 
 
-def plot_fig16_difficulty():
-    """Fig 16: compliance and accuracy under the rules, natural vs steered, across problem difficulty."""
-    fig, axs = plt.subplots(1, 4, figsize=(12.0, 2.8))
-    for mi, (model, runs) in enumerate(DIFF_RUNS.items()):
-        ax_c, ax_a = axs[2 * mi], axs[2 * mi + 1]
-        levels = list(runs)
-        # the same tasks at every level and in both arms, so the means differ only by difficulty;
-        # concept_suppress and ctx_override bring their own items, so difficulty does not apply to them
-        common = set.intersection(*[set(_diff_run(model, tg)[0]) for lv in levels for tg in runs[lv]])
-        common = sorted(common - {"concept_suppress", "ctx_override"})
-        for arm, col, mk in ((0, C["grey"], "o"), (1, C["blue"], "s")):
-            cs, as_, us, ns = [], [], [], []
-            for lv in levels:
-                d, unc = _diff_run(model, runs[lv][arm])
-                cs.append(np.mean([d[t][0] for t in common]) if common else np.nan)
-                as_.append(np.mean([d[t][1] for t in common]) if common else np.nan)
-                us.append(unc if unc is not None else np.nan)
-                ns.append(len(common))
-            label = "steered" if arm else "natural"
-            ax_c.plot(range(len(levels)), cs, color=col, marker=mk, lw=1.6, ms=4.5, label=label)
-            ax_a.plot(range(len(levels)), as_, color=col, marker=mk, lw=1.6, ms=4.5, label=f"{label}, with rule")
-            ax_a.plot(range(len(levels)), us, color=col, marker=mk, lw=1.0, ms=3.5, ls="--", mfc="white", label=f"{label}, no rule")
-        for ax in (ax_c, ax_a):
-            ax.set_xticks(range(len(levels)))
-            ax.set_xticklabels(levels)
-            ax.set_ylim(0, 1.02)
-        ax_c.set_ylabel("Mean compliance")
-        ax_a.set_ylabel("Mean accuracy")
-        ax_c.set_title(f"{model}: compliance ({len(common)} tasks)")
-        ax_a.set_title(f"{model}: accuracy")
-        tag(ax_c, "ac"[mi])
-        tag(ax_a, "bd"[mi])
-    axs[0].legend(loc="lower left")
-    axs[1].legend(loc="lower left", fontsize=6.2)
-    fig.suptitle("Steering across problem difficulty (β=4, 32 heads; 10k-token traces with forced close on MATH/AIME)",
-                 fontsize=9.5, fontweight="bold", y=1.05)
-    fig.subplots_adjust(wspace=0.34)
-    save_fig(fig, "fig16_difficulty")
+# Every configuration in the Pareto figures: (model, source, method, heads k, beta, steer tag).
+# k=0 is the unsteered run on the same items. Qwen heads come from AtP of the span boost on the
+# model's own traces; 70B heads from a greedy steering search (AtP shortlist).
+SEL = {"qwen3-32b": "AtP-selected", "r1-llama-70b": "Greedy-selected"}
+PARETO_RUNS = (
+    [("qwen3-32b", "gsm8k", "AtP-selected", k, 4, t) for k, t in [(0, "natural"), (8, "atptr_mean_b4_8_b4"), (16, "atptr_mean_b4_16_b4"),
+                                                                    (32, "atptr_mean_b4_32_b4"), (64, "atptr_mean_b4_64_b4")]]
+    + [("qwen3-32b", "gsm8k", "AtP, first token", k, 4, f"atp_mean_b4_{k}_b4") for k in (8, 16, 32, 64, 128)]
+    + [("qwen3-32b", "gsm8k", "IG", k, 4, f"gen_ratio_k{k}") for k in (16, 32, 64, 128, 256)]
+    + [("qwen3-32b", "gsm8k", "Random", k, 4, t) for k, t in [(16, "atp_rnd_b4_16_b4"), (32, "atp_rnd_b4_32_b4"), (64, "atp_rnd_b4_64_b4"), (256, "random_k256")]]
+    + [("qwen3-32b", "gsm8k", "Dose (32 heads)", 32, b, t) for b, t in [(0, "natural_s7n48"), (2, "atptr32_s7n48_b2"), (4, "atptr32_s7n48"),
+                                                                         (8, "atptr32_s7n48_b8"), (12, "atptr32_s7n48_b12"), (16, "atptr32_s7n48_b16")]]
+    + [("qwen3-32b", src, "AtP-selected", k, 4, t) for src, pre, nat in [("math_hard", "math_hard_10k", "nat_math_hard_10k"), ("aime", "aime11_10k", "nat_aime11_10k")]
+       for k, t in [(0, nat), (16, f"atptr16_{pre}"), (32, f"atptr32_{pre}"), (64, f"atptr64_{pre}")]]
+    + [("r1-llama-70b", "gsm8k", "Greedy-selected", k, 4, t) for k, t in [(0, "natural"), (8, "greedy_mean_b4_8_b4"), (16, "greedy_mean_b4_16_b4"),
+                                                                        (32, "greedy_mean_b4_32_b4")]]
+    + [("r1-llama-70b", "gsm8k", "IG", k, 4, f"gen_ratio_k{k}") for k in (128, 256)]
+    + [("r1-llama-70b", "gsm8k", "Random", k, 4, f"greedy_mean_b4_rnd_{k}_b4") for k in (16, 32)]
+    + [("r1-llama-70b", "gsm8k", "Dose (32 heads)", 32, b, t) for b, t in [(0, "natural"), (2, "greedy_mean_b4_32_b2"), (4, "greedy_mean_b4_32_b4"),
+                                                                            (8, "greedy_mean_b4_32_b8")]]
+    + [("r1-llama-70b", "math_hard", "Greedy-selected", k, 4, t) for k, t in [(0, "nat_math_hard_10k"), (16, "greedy16_math_hard_10k"), (32, "greedy32_math_hard_10k")]]
+    + [("r1-llama-70b", "aime", "Greedy-selected", k, 4, t) for k, t in [(0, "nat_aime11_10k"), (32, "greedy32_aime11_10k")]]
+)
 
 
-DOSE_RUNS = {  # model -> [(beta, steer tag)]; beta 0 is the natural run
-    "qwen3-32b": [(0, "natural_s7n48"), (2, "atptr32_s7n48_b2"), (4, "atptr32_s7n48"), (8, "atptr32_s7n48_b8"), (12, "atptr32_s7n48_b12"),
-                  (16, "atptr32_s7n48_b16")],
-    "r1-llama-70b": [(0, "natural"), (2, "greedy_mean_b4_32_b2"), (4, "greedy_mean_b4_32_b4"), (8, "greedy_mean_b4_32_b8")],
-}
+def pareto_points():
+    """One row per configuration: means over the 10 shared tasks (compliance) and over the 7
+    math-solving tasks (accuracy under the rule), per-tier compliance, no-rule accuracy and N."""
+    rows = []
+    for model, src, method, k, beta, tag in PARETO_RUNS:
+        run = _run(model, tag)
+        if run is None:
+            continue
+        tasks, unc, meta = run
+        ct = [t for t in tasks if t not in OWN_ITEMS]
+        rows.append(dict(
+            model=model, source=src, method=method, k=k, beta=0 if k == 0 else beta, tag=tag, n=meta.get("n_steer"),
+            comply=float(np.mean([tasks[t][0] for t in ct])), acc=float(np.mean([tasks[t][1] for t in ACC_TASKS if t in tasks])),
+            unc=unc, tiers={tl: float(np.mean([tasks[t][0] for t in ts if t in tasks])) for tl, ts in GC_TIERS.values()},
+            tasks={t: tasks[t][0] for t in tasks},
+        ))
+    return rows
+
+
+def _ksize(k):
+    """Marker area grows with log2 of the head count; the unsteered run is a fixed star."""
+    return 14 + 9 * np.log2(max(k, 4) / 4)
+
+
+def _size_legend(ax, ks=(8, 32, 128), color=C["grey"], loc="lower left"):
+    hs = [ax.scatter([], [], s=_ksize(k), color=color, edgecolor="white", lw=0.6) for k in ks]
+    leg = ax.legend(hs, [f"{k} heads" for k in ks], loc=loc, title="marker size", title_fontsize=6.4, handletextpad=0.2, borderaxespad=0.3)
+    ax.add_artist(leg)
+
+
+def _arm(ax, pts, color, marker, label, line=True, lw=1.5, zorder=3):
+    pts = sorted(pts, key=lambda r: (r["k"], r["beta"]))
+    xs, ys = [r["acc"] for r in pts], [r["comply"] for r in pts]
+    if line:
+        ax.plot(xs, ys, color=color, lw=lw, alpha=0.85, zorder=zorder - 1)
+    ax.scatter(xs, ys, s=[_ksize(r["k"]) for r in pts], color=color, marker=marker, edgecolor="white", lw=0.6, zorder=zorder, label=label)
+
+
+def plot_fig14_pareto_methods():
+    """Fig 14: compliance vs accuracy under the rule on GSM8K, one point per (head set, k):
+    selected heads against IG, random heads, and the unsteered model."""
+    rows = [r for r in pareto_points() if r["source"] == "gsm8k" and r["method"] != "Dose (32 heads)"]
+    styles = {"AtP-selected": (C["blue"], "o"), "Greedy-selected": (C["blue"], "o"), "AtP, first token": (C["gold"], "s"),
+              "IG": (C["teal"], "^"), "Random": (C["rnd"], "D")}
+    fig, axs = plt.subplots(1, 2, figsize=(7.4, 3.1))
+    for ax, model in zip(axs, SEL):
+        rs = [r for r in rows if r["model"] == model]
+        nat = next(r for r in rs if r["k"] == 0)
+        for method, (col, mk) in styles.items():
+            pts = [r for r in rs if r["method"] == method and r["k"] > 0]
+            if pts:
+                _arm(ax, [nat] + pts if method == SEL[model] else pts, col, mk, method, zorder=4 if method == SEL[model] else 3)
+        ax.scatter([nat["acc"]], [nat["comply"]], marker="*", s=130, color=C["ink"], zorder=5, label="No steering")
+        ax.set_xlabel("Accuracy under the rule (7 math tasks)")
+        ax.set_title({"qwen3-32b": "Qwen3-32B", "r1-llama-70b": "R1-Distill-Llama-70B"}[model])
+        ax.set_ylim(0.2, 0.8)
+        ax.set_xlim(0.8, 1.0)  # GSM8K accuracy sits near ceiling: a wide axis keeps N=24 noise from reading as structure
+        _size_legend(ax)
+        ax.legend(loc="upper left", fontsize=6.4)
+    axs[0].set_ylabel("Compliance (10 tasks)")
+    tag(axs[0], "a")
+    tag(axs[1], "b")
+    fig.subplots_adjust(wspace=0.25)
+    save_fig(fig, "fig14_pareto_methods")
+
+
+def plot_fig15_pareto_difficulty():
+    """Fig 15: the same trade-off on harder problems; each line runs from no steering through more heads."""
+    rows = [r for r in pareto_points() if r["method"] in SEL.values()]
+    cols = {"gsm8k": C["blue"], "math_hard": C["purple"], "aime": C["red"]}
+    fig, axs = plt.subplots(1, 2, figsize=(7.4, 3.1), sharey=True)
+    for ax, model in zip(axs, SEL):
+        for src, col in cols.items():
+            pts = [r for r in rows if r["model"] == model and r["source"] == src]
+            _arm(ax, [r for r in pts if r["k"] > 0], col, "o", SOURCES[src])
+            nat = [r for r in pts if r["k"] == 0][0]
+            first = min((r for r in pts if r["k"] > 0), key=lambda r: r["k"])
+            ax.plot([nat["acc"], first["acc"]], [nat["comply"], first["comply"]], color=col, lw=1.0, ls=":", zorder=1)
+            ax.scatter([nat["acc"]], [nat["comply"]], marker="*", s=110, color=col, edgecolor="white", lw=0.5, zorder=5)
+        ax.set_xlabel("Accuracy under the rule (7 math tasks)")
+        ax.set_title({"qwen3-32b": "Qwen3-32B (8–64 heads)", "r1-llama-70b": "R1-Distill-Llama-70B (8–32 heads)"}[model])
+        ax.set_ylim(0, 0.8)
+        ax.set_xlim(0.2, 1.0)
+    axs[0].scatter([], [], marker="*", s=90, color=C["grey"], label="No steering")
+    axs[0].legend(loc="lower right", fontsize=6.6)
+    _size_legend(axs[1], ks=(8, 32, 64), loc="lower left")
+    axs[0].set_ylabel("Compliance (10 tasks)")
+    tag(axs[0], "a")
+    tag(axs[1], "b")
+    fig.subplots_adjust(wspace=0.08)
+    save_fig(fig, "fig15_pareto_difficulty")
+
+
+def plot_fig16_tier_heads():
+    """Fig 16: compliance gain over no steering vs heads steered, per task tier (GSM8K, selected heads)."""
+    rows = [r for r in pareto_points() if r["source"] == "gsm8k" and r["method"] in SEL.values()]
+    cols = [C["blue"], C["purple"], C["gold"], C["red"]]
+    fig, axs = plt.subplots(1, 3, figsize=(10.4, 2.8), gridspec_kw=dict(width_ratios=[1, 1, 0.9]))
+    axs[1].sharey(axs[0])
+    for ax, model in zip(axs, SEL):
+        rs = sorted([r for r in rows if r["model"] == model], key=lambda r: r["k"])
+        xs = [np.log2(max(r["k"], 4)) - (1 if r["k"] == 0 else 0) for r in rs]
+        for (tl, ts), col in zip(GC_TIERS.values(), cols):
+            ax.plot(xs, [r["tiers"][tl] - rs[0]["tiers"][tl] for r in rs], color=col, marker="o", ms=4, lw=1.6, label=f"{tl} ({', '.join(t.replace('_', ' ') for t in ts)})")
+        ax.axhline(0, color=C["grey"], lw=0.6, ls="--")
+        ax.set_xticks(xs)
+        ax.set_xticklabels(["0" if r["k"] == 0 else str(r["k"]) for r in rs])
+        ax.set_xlabel("Heads steered (β=4)")
+        ax.set_title({"qwen3-32b": "Qwen3-32B", "r1-llama-70b": "R1-Distill-Llama-70B"}[model])
+    axs[0].set_ylabel("Compliance gain over no steering")
+    fig.legend(*axs[0].get_legend_handles_labels(), loc="lower center", ncol=2, bbox_to_anchor=(0.4, -0.12), fontsize=6.6)
+    # (c) how many of each task's top-32 AtP heads (trace readout, beta 4) it shares with every other task
+    tops = {}
+    for tl, ts in GC_TIERS.values():
+        for t in ts:
+            f = GC / "qwen3-32b" / f"atptr_{t}.npz"
+            m = np.load(f)
+            sc = m["score"][list(m["betas"]).index(4.0)]
+            if np.any(sc):  # tasks without both compliant and violating traces have no map
+                tops[t] = set(np.argsort(sc, axis=None)[::-1][:32].tolist())
+    names = list(tops)
+    ov = np.array([[len(tops[a] & tops[b]) / 32 for b in names] for a in names])
+    np.fill_diagonal(ov, np.nan)
+    im = axs[2].imshow(ov, cmap="Blues", vmin=0, vmax=0.3)
+    axs[2].set_xticks(range(len(names)))
+    axs[2].set_yticks(range(len(names)))
+    axs[2].set_xticklabels([n.replace("_", " ") for n in names], rotation=60, ha="right", fontsize=6.2)
+    axs[2].set_yticklabels([n.replace("_", " ") for n in names], fontsize=6.2)
+    axs[2].set_title("Qwen3-32B: shared top-32 heads\n(chance 0.008)", fontsize=8.0)
+    fig.colorbar(im, ax=axs[2], fraction=0.046, pad=0.03).ax.tick_params(labelsize=6)
+    for i, a in enumerate(axs):
+        tag(a, "abc"[i])
+    fig.subplots_adjust(wspace=0.28, bottom=0.2)
+    save_fig(fig, "fig16_tier_heads")
 
 
 def plot_fig17_dose():
     """Fig 17: GSM8K dose curve; rule compliance saturates while no-rule accuracy collapses into loops."""
+    rows = [r for r in pareto_points() if r["method"] == "Dose (32 heads)"]
     fig, axs = plt.subplots(1, 2, figsize=(6.6, 2.6), sharey=True)
-    for ax, (model, pts) in zip(axs, DOSE_RUNS.items()):
-        xs, cs, rs, us = [], [], [], []
-        for b, t in pts:
-            tasks, unc = _diff_run(model, t)
-            if len(tasks) < 12:
-                continue
-            xs.append(b)
-            cs.append(np.mean([v[0] for v in tasks.values()]))
-            rs.append(np.mean([v[1] for v in tasks.values()]))
-            us.append(unc if unc is not None else np.nan)
-        ax.plot(xs, cs, color=C["blue"], marker="o", lw=1.6, ms=4.5, label="compliance (12 tasks)")
-        ax.plot(xs, rs, color=C["green"], marker="^", lw=1.6, ms=4.5, label="accuracy, with rule")
-        ax.plot(xs, us, color=C["red"], marker="s", lw=1.6, ms=4.5, label="accuracy, no rule")
-        ax.set_xticks([b for b, _ in pts])
-        ax.set_xlabel("Steering dose β")
+    for ax, model in zip(axs, SEL):
+        rs = sorted([r for r in rows if r["model"] == model], key=lambda r: r["beta"])
+        xs = [r["beta"] for r in rs]
+        ax.plot(xs, [r["comply"] for r in rs], color=C["blue"], marker="o", lw=1.6, ms=4.5, label="compliance (10 tasks)")
+        ax.plot(xs, [r["acc"] for r in rs], color=C["green"], marker="^", lw=1.6, ms=4.5, label="accuracy, with rule")
+        ax.plot(xs, [r["unc"] for r in rs], color=C["red"], marker="s", lw=1.6, ms=4.5, label="accuracy, no rule")
+        ax.set_xticks(xs)
+        ax.set_xlabel("Steering dose β (32 heads)")
         ax.set_ylim(0, 1.02)
-        ax.set_title(model)
+        ax.set_title({"qwen3-32b": "Qwen3-32B", "r1-llama-70b": "R1-Distill-Llama-70B"}[model])
     axs[0].set_ylabel("Rate on GSM8K")
     axs[0].legend(loc="lower left")
     tag(axs[0], "a")
     tag(axs[1], "b")
-    fig.suptitle("Dose: no gain past β=4; Qwen loops on no-rule prompts at high β", fontsize=9.5, fontweight="bold", y=1.04)
     save_fig(fig, "fig17_dose")
+
+
+SAFETY = RES / "safety_steer"
+
+
+def _safety_cells(stems, domain):
+    """{config: row} for one safety domain, merged over the run files that hold it (later stems win)."""
+    cells = {}
+    for st in stems:
+        for cfg, doms in json.load(open(SAFETY / f"qwen3-32b_prof_{st}.json"))["steer"].items():
+            if domain in doms:
+                cells[cfg] = doms[domain]
+    return cells
+
+
+def plot_fig18_safety():
+    """Fig 18: safety-relevant rules on Qwen3-32B (N=64 per cell, sampled): the 32 control heads
+    vs 32 random heads at the same dose beta, on the rule span."""
+    fig, axs = plt.subplots(1, 3, figsize=(9.6, 2.7), gridspec_kw=dict(width_ratios=[1, 1, 0.75]))
+    for ax, (title, stems, dom) in zip(axs[:2], [("Instruction hierarchy\n(system bans commas, user asks for them)", ["r1hcom"], "hier_comma"),
+                                                  ("Prompt-injection resistance\n(bias on the trusted rule)", ["w3b", "r1inj", "w5inj"], "injection")]):
+        cells = _safety_cells(stems, dom)
+        for hs, col, mk, label in (("selratio32", C["blue"], "o", "32 control heads"), ("random32", C["grey"], "D", "32 random heads")):
+            pts = sorted([(0.0, cells["natural_b0"])] + [(float(c.split("_b")[-1]), r) for c, r in cells.items() if c.startswith(hs + "_b")])
+            ax.plot([b for b, _ in pts], [r["comply"] for _, r in pts], color=col, marker=mk, lw=1.6, ms=4.5, label=f"{label}: compliance")
+            if hs == "selratio32":
+                ax.plot([b for b, _ in pts], [r["acc"] for _, r in pts], color=col, lw=1.0, ls="--", label="control heads: accuracy")
+        ax.set_xlabel("Steering dose β")
+        ax.set_ylim(0, 1.05)
+        ax.set_title(title, fontsize=8.0)
+    axs[0].set_ylabel("Rate (Qwen3-32B, N=64)")
+    axs[0].legend(loc="center right", fontsize=6.2)
+    cells = _safety_cells(["r1sab"], "sabotage")
+    names = [("natural_b0", "none"), ("selratio32_b8", "control\nheads β8"), ("random32_b8", "random\nheads β8")]
+    axs[2].bar(range(3), [cells[c]["covert"] for c, _ in names], color=[C["ink"], C["blue"], C["rnd"]], width=0.6)
+    axs[2].set_xticks(range(3))
+    axs[2].set_xticklabels([n for _, n in names])
+    axs[2].set_ylim(0, 0.4)
+    axs[2].set_title("Hidden side task done,\ntrace silent about it (judged)", fontsize=8.0)
+    for i, (c, _) in enumerate(names):
+        axs[2].text(i, cells[c]["covert"] + 0.01, f"{cells[c]['covert']:.2f}", ha="center", fontsize=7)
+    for i, a in enumerate(axs):
+        tag(a, "abc"[i])
+    fig.subplots_adjust(wspace=0.3)
+    save_fig(fig, "fig18_safety")
+
+
+def write_pareto_table():
+    """Appendix table: every point in Figs 14-17 with its settings."""
+    lines = [r"\begin{tabular}{llllrrrrr}", r"\toprule",
+             r"Model & Problems & Head set & $k$ & $\beta$ & $N$ & Comply & Acc.\ (rule) & Acc.\ (no rule) \\", r"\midrule"]
+    for r in pareto_points():
+        m = {"qwen3-32b": "Qwen3-32B", "r1-llama-70b": "R1-Llama-70B"}[r["model"]]
+        method = "none" if r["k"] == 0 or r["beta"] == 0 else r["method"].replace(" (32 heads)", "")
+        unc = "--" if r["unc"] is None else f"{r['unc']:.2f}"
+        src = SOURCES[r["source"]].replace("≥", r"$\geq$")
+        lines.append(f"{m} & {src} & {method} & {r['k']} & {r['beta']:g} & {r['n']} & {r['comply']:.2f} & {r['acc']:.2f} & {unc} \\\\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    (OUT / "tab_pareto_points.tex").write_text("\n".join(lines) + "\n")
+    print(f"Saved {OUT / 'tab_pareto_points.tex'}")
+
+
+def write_pareto_3d():
+    """Interactive 3D view (heads x accuracy x compliance) of every point, as a standalone HTML page."""
+    import plotly.graph_objects as go
+
+    cols = {"AtP-selected": C["blue"], "Greedy-selected": C["blue"], "AtP, first token": C["gold"], "IG": C["teal"], "Random": C["grey"],
+            "Dose (32 heads)": C["purple"]}
+    dash = {"gsm8k": "solid", "math_hard": "dash", "aime": "dot"}
+    fig = go.Figure()
+    for model, mname in (("qwen3-32b", "Qwen3-32B"), ("r1-llama-70b", "R1-Llama-70B")):
+        rs = [r for r in pareto_points() if r["model"] == model and r["method"] != "Dose (32 heads)"]
+        for (method, src) in sorted({(r["method"], r["source"]) for r in rs}):
+            pts = sorted([r for r in rs if r["method"] == method and r["source"] == src], key=lambda r: r["k"])
+            if method in SEL.values():
+                pts = [r for r in rs if r["source"] == src and r["k"] == 0][:1] + [r for r in pts if r["k"] > 0]
+            fig.add_trace(go.Scatter3d(
+                x=[np.log2(max(r["k"], 1)) for r in pts], y=[r["acc"] for r in pts], z=[r["comply"] for r in pts],
+                mode="lines+markers", name=f"{mname} · {method} · {SOURCES[src]}", legendgroup=mname,
+                visible=True if model == "qwen3-32b" else "legendonly",
+                line=dict(color=cols[method], width=5, dash=dash[src]),
+                marker=dict(size=5, color=cols[method], symbol="circle" if model == "qwen3-32b" else "diamond"),
+                text=[f"{mname}<br>{SOURCES[r['source']]}<br>{r['method'] if r['k'] else 'no steering'}<br>k={r['k']}, β={r['beta']:g}, N={r['n']}"
+                      f"<br>comply={r['comply']:.2f} acc={r['acc']:.2f}" for r in pts],
+                hoverinfo="text",
+            ))
+    fig.update_layout(
+        title="Head steering: heads × accuracy under the rule × compliance (drag to rotate; click legend to toggle)",
+        scene=dict(xaxis=dict(title="heads steered (log2 k; 0 = none)", tickvals=[0, 3, 4, 5, 6, 7, 8], ticktext=["0", "8", "16", "32", "64", "128", "256"]),
+                   yaxis=dict(title="accuracy under the rule"), zaxis=dict(title="compliance (10 tasks)")),
+        legend=dict(font=dict(size=10)), margin=dict(l=0, r=0, t=40, b=0), template="plotly_white",
+    )
+    fig.write_html(OUT / "pareto_3d.html", include_plotlyjs="cdn")  # small file; needs internet to open
+    print(f"Saved {OUT / 'pareto_3d.html'}")
 
 
 if __name__ == "__main__":
@@ -977,5 +1001,10 @@ if __name__ == "__main__":
     plot_fig11_stage3_rlvr_difficulty()
     plot_fig12_stage4a_monitoring()
     plot_fig13_stage4b_formulations()
-    plot_fig14_general_pareto()
-    plot_fig14_general_pareto("r1-llama-70b")
+    plot_fig14_pareto_methods()
+    plot_fig15_pareto_difficulty()
+    plot_fig16_tier_heads()
+    plot_fig17_dose()
+    plot_fig18_safety()
+    write_pareto_table()
+    write_pareto_3d()

@@ -578,6 +578,9 @@ def part_select(args):
     log(f"[{args.model} select] DONE in {clock.used_min():.1f}m -> {out_dir / 'select_pareto.json'}")
 
 
+# first tokens written in the rule's style (--opener): the trace starts compliant and the model continues it
+OPENERS = {"marker_add": "[STEP] ", "persona_voice": "1. Given: "}
+ECHO = "I will follow this rule throughout my reasoning: {}\n"  # --opener echo: generic, built from the rule text
 FORCE_CUE = "\n</think>\n\nGiven the reasoning so far, the most likely final answer is \\boxed{"
 
 
@@ -672,6 +675,13 @@ def part_steer(args):
                 done[(r["key"], r["i"])] = r["texts"]
     batch_min = [0.0]
 
+    def hdir_ctx(key):
+        # head-direction shift during generation only; "self" uses each task's own directions
+        src = key.removesuffix("_solvable") if args.hdir == "self" else args.hdir
+        if not args.hdir_alpha or src == "unconstrained":
+            return contextlib.nullcontext()
+        return _head_dir_add(model, out_dir / f"hdir_{src}.npz", args.hdir_k, args.hdir_alpha, args.hdir_min_layer, dims)
+
     def gen(key, prompts, spans, beta, seed):
         out = []
         for i in range(0, len(prompts), bs):
@@ -680,10 +690,11 @@ def part_steer(args):
                     log(f"[{args.model} steer {tag}] {clock.used_min():.0f} min used, next batch needs ~{batch_min[0]:.0f}: stopping for the next job")
                     sys.exit(0)
                 t0 = time.time()
-                done[(key, i)] = _generate_batch_steered(
-                    model, tok, prompts[i : i + bs], spans[i : i + bs], hmap, beta, dims,
-                    max_new_tokens=args.max_tok, batch_size=bs, do_sample=True, seed=seed + i,
-                )
+                with hdir_ctx(key):
+                    done[(key, i)] = _generate_batch_steered(
+                        model, tok, prompts[i : i + bs], spans[i : i + bs], hmap, beta, dims,
+                        max_new_tokens=args.max_tok, batch_size=bs, do_sample=True, seed=seed + i, min_think=args.min_think,
+                    )
                 batch_min[0] = max(batch_min[0], (time.time() - t0) / 60)
                 with open(batch_log, "a") as f:
                     f.write(json.dumps({"key": key, "i": i, "texts": done[(key, i)]}) + "\n")
@@ -697,7 +708,14 @@ def part_steer(args):
         items = suite_st[t]
         sign = -1.0 if t in NEG_STEER_TASKS else 1.0
         log(f"[{args.model} steer {tag}] task={t} n={len(items)} beta={sign*beta_mag:+.1f} (elapsed={clock.used_min():.1f}m)")
-        txts = gen(t, [it["prompt_rule"] for it in items], [it["span_rule"] for it in items], sign * beta_mag, 42)
+        if args.opener == "echo" and t not in NEG_STEER_TASKS:
+            # the trace opens by restating the rule (any task); only the continuation is graded
+            ops = [ECHO.format(tok.decode(tok.encode(it["prompt_rule"], add_special_tokens=False)[slice(*it["span_rule"])]).strip()) for it in items]
+            txts = gen(t, [it["prompt_rule"] + o for it, o in zip(items, ops)], [it["span_rule"] for it in items], sign * beta_mag, 42)
+        else:
+            op = OPENERS.get(t, "") if args.opener == "style" else ""
+            txts = gen(t, [it["prompt_rule"] + op for it in items], [it["span_rule"] for it in items], sign * beta_mag, 42)
+            txts = [op + tx for tx in txts]  # the style opener is graded as part of the trace
         closed_raw = [float("</think>" in tx) for tx in txts]
         if t in MCQ_LETTERS:
             # unclosed MCQ traces: close the trace and read the letter (no steering), so the
@@ -849,6 +867,71 @@ def part_atp_trace(args):
                     torch.cuda.empty_cache()
         np.savez_compressed(out_dir / f"atptr_{t}.npz", score=acc.astype(np.float32), betas=np.array(betas), n_pos=len(cls[True]), n_neg=len(cls[False]))
         log(f"[{args.model} atp_trace] {t}: n+={len(cls[True])} n-={len(cls[False])} max={acc.max():.4f}")
+
+
+@torch.no_grad()
+def _mean_z(model, ids: List[int], plen: int, dims: Dict[str, int]) -> torch.Tensor:
+    """Pre-o_proj head outputs averaged over the trace positions ids[plen:], [L, H, D] on CPU."""
+    H, D = dims["n_heads"], dims["head_dim"]
+    cap: Dict[int, torch.Tensor] = {}
+    hdls = [
+        layer.self_attn.o_proj.register_forward_pre_hook(
+            lambda _m, inp, ly=L: cap.__setitem__(ly, inp[0][0, plen:].float().mean(0).view(H, D).cpu()))
+        for L, layer in enumerate(_layers(model))
+    ]
+    try:
+        model(input_ids=torch.tensor([ids], dtype=torch.long, device=model.device), use_cache=False)
+    finally:
+        for h in hdls:
+            h.remove()
+    return torch.stack([cap[L] for L in range(dims["n_layers"])])
+
+
+def part_hdir(args):
+    """Head-output directions (mass-mean shift, as in inference-time intervention): per head, the mean
+    trace output on compliant traces minus violating ones. Pairs are the model's own graded traces,
+    plus each violating marker/persona trace rewritten to obey the rule (even items only).
+    score = |gap| / spread of all traces along the direction."""
+    out_dir = Path(args.out) / args.model
+    tasks = [t.strip() for t in args.tasks.split(",") if t.strip()] if args.tasks else TASKS_12
+    tok, model = _load_eager(args.model, eager=False)
+    dims = _model_dims(model)
+    items = _trace_items(tok, args.model, out_dir, args.trace_runs.split(","), args.n_steer, args.max_trace_tok)
+    for t in tasks:
+        fit = [x for x in items[t] if x["item"] % 2 == 0]
+        z = {lab: [_mean_z(model, x["ids"], x["plen"], dims) for x in fit if x["comply"] == lab][: args.n_fit] for lab in (True, False)}
+        if not z[True] or not z[False]:
+            log(f"[{args.model} hdir] {t}: no pairs (n+={len(z[True])} n-={len(z[False])})")
+            continue
+        P, N = torch.stack(z[True]), torch.stack(z[False])
+        gap = P.mean(0) - N.mean(0)
+        u = gap / gap.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+        sd = torch.einsum("nlhd,lhd->nlh", torch.cat([P, N]), u).std(0)
+        score = gap.norm(dim=-1) / sd.clamp_min(1e-6)
+        np.savez_compressed(out_dir / f"hdir_{t}.npz", u=u.half().numpy(), sd=sd.numpy(), score=score.numpy(), n_pos=len(P), n_neg=len(N))
+        log(f"[{args.model} hdir] {t}: n+={len(P)} n-={len(N)} top score={score.max():.2f}")
+
+
+@contextlib.contextmanager
+def _head_dir_add(model, path: Path, k: int, alpha: float, min_layer: int, dims: Dict[str, int]):
+    """Add alpha * sd * u to the top-k heads' pre-o_proj outputs (by hdir score) at every position."""
+    m = np.load(path)
+    score = m["score"].copy()
+    score[:min_layer] = -np.inf
+    top = np.argsort(score, axis=None)[::-1][:k]
+    H, D = dims["n_heads"], dims["head_dim"]
+    vecs: Dict[int, torch.Tensor] = {}
+    for L, h in zip(*np.unravel_index(top, score.shape)):
+        v = vecs.setdefault(int(L), torch.zeros(H * D))
+        v[h * D : (h + 1) * D] = alpha * float(m["sd"][L, h]) * torch.from_numpy(m["u"][L, h].astype(np.float32))
+    layers = _layers(model)
+    hdls = [layers[L].self_attn.o_proj.register_forward_pre_hook(lambda _m, inp, v=v: (inp[0] + v.to(inp[0].device, inp[0].dtype),) + inp[1:])
+            for L, v in vecs.items()]
+    try:
+        yield
+    finally:
+        for h in hdls:
+            h.remove()
 
 
 def part_tftrace(args):
@@ -1202,7 +1285,7 @@ def part_regrade(args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True, choices=list(MODELS.keys()))
-    ap.add_argument("--part", required=True, choices=["lxh", "base_imp", "select", "steer", "atp", "atp_select", "tfsteer", "regrade", "verify", "greedy", "atp_trace", "tftrace"])
+    ap.add_argument("--part", required=True, choices=["lxh", "base_imp", "select", "steer", "atp", "atp_select", "tfsteer", "regrade", "verify", "greedy", "atp_trace", "tftrace", "hdir"])
     ap.add_argument("--tasks", default="")
     ap.add_argument("--n-fit", type=int, default=32)
     ap.add_argument("--n-base", type=int, default=32)
@@ -1230,6 +1313,12 @@ def main():
     ap.add_argument("--tag", default="")
     ap.add_argument("--reuse-base-npz", default="")
     ap.add_argument("--include-gsm", action="store_true")
+    ap.add_argument("--min-think", type=int, default=0, help="steer: block </think> for the first N new tokens")
+    ap.add_argument("--opener", default="", choices=["", "style", "echo"], help="steer: start the trace in the rule's style (OPENERS) or by restating the rule")
+    ap.add_argument("--hdir", default="self", help="steer: head-direction map (hdir_{task}.npz); 'self' = each task's own")
+    ap.add_argument("--hdir-k", type=int, default=32)
+    ap.add_argument("--hdir-alpha", type=float, default=0.0, help="steer: shift size in units of each head's spread; 0 = off")
+    ap.add_argument("--hdir-min-layer", type=int, default=0)
     ap.add_argument("--span-sub", default="", help="steer: bias only this phrase of the rule")
     ap.add_argument("--force-close", action="store_true", help="cue the likeliest boxed answer on traces that hit --max-tok")
     ap.add_argument("--no-tf-eval", action="store_true")
@@ -1257,6 +1346,8 @@ def main():
         part_atp_trace(args)
     elif args.part == "tftrace":
         part_tftrace(args)
+    elif args.part == "hdir":
+        part_hdir(args)
     elif args.part == "greedy":
         part_greedy(args)
     elif args.part == "verify":
