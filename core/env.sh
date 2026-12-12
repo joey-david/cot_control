@@ -16,6 +16,8 @@ module purge
 if [[ "${SLURM_JOB_PARTITION:-gpu_p6}" == gpu_p5 ]]; then module load arch/a100; else module load arch/h100; fi
 module load pytorch-gpu/py3/2.8.0
 export PY=/lustre/fswork/projects/rech/tff/uul94gf/llm-traits/.venv/bin/python
+# the venv sits on the H100 build of torch (sm_90 only); A100 nodes use their tree's own Python
+[[ "${SLURM_JOB_PARTITION:-}" == gpu_p5 ]] && export PY=$(command -v python)
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 export PYTHONWARNINGS=ignore VLLM_LOGGING_LEVEL=WARNING
 export HF_HOME=/dev/shm/hf_home_$USER MPLCONFIGDIR=/dev/shm/mpl_$USER TRITON_CACHE_DIR=/dev/shm/triton_$USER

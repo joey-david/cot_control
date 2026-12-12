@@ -32,7 +32,8 @@ def render_region_prompt(tok, user_msg: str, model_key: str, region: str = "thin
     `system`, if given, becomes a system message before the user turn.
     """
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user_msg}]
-    has_qwen3_think_toggle = model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst")
+    from common import THINK_TEMPLATE  # other families whose template takes enable_thinking (GLM-4.5, Hunyuan)
+    has_qwen3_think_toggle = (model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst")) or model_key in THINK_TEMPLATE
 
     if has_qwen3_think_toggle:
         p = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=(region == "think"))
