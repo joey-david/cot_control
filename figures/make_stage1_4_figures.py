@@ -269,9 +269,9 @@ def _panel_steer(ax):
     st_o7 = json.load(open(RES / "stage1_selectivity/olmo3-7b-think_selectivity_steer.json"))["steer"]
     st_q32 = json.load(open(RES / "stage1_selectivity/qwen3-32b_selectivity_steer.json"))["steer"]
     m_specs = [
-        ("Qwen3-8B\n($N{=}96, \\beta{=}4$)", st_q8, "selratio32_b4", "imp_matched32_b4", "general32_b4", True),
-        ("OLMo-3-7B\n($N{=}96, \\beta{=}6$)", st_o7, "selratio32_b6", "imp_matched32_b6", "general32_b6", False),
-        ("Qwen3-32B\n($N{=}64, \\beta{=}4$)", st_q32, "selratio32_b4", "imp_matched32_b4", "general32_b4", True),
+        ("Qwen3-8B\n($N{=}96, \\beta{=}4$)", st_q8, "selratio32_b4", "imp_matched32_b4", "general32_b4"),
+        ("OLMo-3-7B\n($N{=}96, \\beta{=}6$)", st_o7, "selratio32_b6", "imp_matched32_b6", "general32_b6"),
+        ("Qwen3-32B\n($N{=}64, \\beta{=}4$)", st_q32, "selratio32_b4", "imp_matched32_b4", "general32_b4"),
     ]
     x = np.arange(len(m_specs))
     w = 0.19
@@ -282,31 +282,26 @@ def _panel_steer(ax):
         ("Control-sel. 32", lambda s, sr, _im, _ge: s[sr]["format"], C["blue"]),
     ]
     for ci, (lbl, getter, col) in enumerate(bar_defs):
-        vals, lo_e, hi_e, accs, acc_x = [], [], [], [], []
-        for mi, (_ml, st, sr, im, ge, show_acc) in enumerate(m_specs):
+        vals, lo_e, hi_e = [], [], []
+        for _ml, st, sr, im, ge in m_specs:
             row = getter(st, sr, im, ge)
             v = row["comply"] * 100.0
             c95 = row["comply_ci95"]
             vals.append(v)
             lo_e.append(max(0.0, v - c95[0] * 100.0))
             hi_e.append(max(0.0, c95[1] * 100.0 - v))
-            if show_acc:
-                acc_x.append(mi + (ci - 1.5) * w)
-                accs.append(row["acc"] * 100.0)
         pos = x + (ci - 1.5) * w
         ax.bar(pos, vals, w, color=col, label=lbl, edgecolor="white", lw=0.4)
         ax.errorbar(pos, vals, yerr=[lo_e, hi_e], fmt="none", ecolor=C["ink"], elinewidth=0.65, capsize=1.5, zorder=4)
         for px, v in zip(pos, vals):
             if v < 0.5:
                 ax.text(px, 2.0, "0%", ha="center", va="bottom", fontsize=6.0, color=C["grey"])
-        ax.scatter(acc_x, accs, s=18, marker="D", facecolor="white", edgecolor=C["ink"], linewidths=0.75, zorder=5,
-                   label="Math acc. ($\\diamond$)" if ci == 0 else None)
     ax.set_xticks(x)
     ax.set_xticklabels([m[0] for m in m_specs], fontsize=7.2)
     ax.set_ylim(0, 114)
     ax.set_ylabel("Format compliance (%)")
     ax.set_title("Free-gen steering with fixed 32-head sets")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=3, columnspacing=0.9, handlelength=1.1, fontsize=6.6)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2, columnspacing=0.9, handlelength=1.1, fontsize=6.6)
 
 
 def _panel_origin(ax):
@@ -786,78 +781,55 @@ def pareto_points():
     return rows
 
 
-def _ksize(k):
-    """Marker area grows with log2 of the head count; the unsteered run is a fixed star."""
-    return 14 + 9 * np.log2(max(k, 4) / 4)
+NONE_K = 4  # x position of the unsteered run on the log2 head axis
 
 
-def _size_legend(ax, ks=(8, 32, 128), color=C["grey"], loc="lower left"):
-    hs = [ax.scatter([], [], s=_ksize(k), color=color, edgecolor="white", lw=0.6) for k in ks]
-    leg = ax.legend(hs, [f"{k} heads" for k in ks], loc=loc, title="marker size", title_fontsize=6.4, handletextpad=0.2, borderaxespad=0.3)
-    ax.add_artist(leg)
+def _k_line(ax, pts, key, color, label, ls="-"):
+    """One arm against heads steered: dotted from no steering to the first head set, solid after."""
+    pts = sorted(pts, key=lambda r: r["k"])
+    xs, ys = [max(r["k"], NONE_K) for r in pts], [r[key] for r in pts]
+    split = 1 if pts[0]["k"] == 0 else 0
+    if split:
+        ax.plot(xs[:2], ys[:2], color=color, lw=1.2, ls=":")
+    ax.plot(xs[split:], ys[split:], color=color, lw=1.6, ls=ls, label=label)
+    ax.scatter(xs, ys, s=16, color=color, edgecolor="white", lw=0.5, zorder=3)
 
 
-def _arm(ax, pts, color, marker, label, line=True, lw=1.5, zorder=3):
-    pts = sorted(pts, key=lambda r: (r["k"], r["beta"]))
-    xs, ys = [r["acc"] for r in pts], [r["comply"] for r in pts]
-    if line:
-        ax.plot(xs, ys, color=color, lw=lw, alpha=0.85, zorder=zorder - 1)
-    ax.scatter(xs, ys, s=[_ksize(r["k"]) for r in pts], color=color, marker=marker, edgecolor="white", lw=0.6, zorder=zorder, label=label)
-
-
-def plot_fig14_pareto_methods():
-    """Fig 14: compliance vs accuracy under the rule on GSM8K, one point per (head set, k):
-    selected heads against IG, random heads, and the unsteered model."""
-    rows = [r for r in pareto_points() if r["source"] == "gsm8k" and r["method"] != "Dose (32 heads)"]
-    styles = {"AtP-selected": (C["blue"], "o"), "Greedy-selected": (C["blue"], "o"), "AtP, first token": (C["gold"], "s"),
-              "IG": (C["teal"], "^"), "Random": (C["rnd"], "D")}
-    fig, axs = plt.subplots(1, 2, figsize=(7.4, 3.1))
-    for ax, model in zip(axs, SEL):
-        rs = [r for r in rows if r["model"] == model]
-        nat = next(r for r in rs if r["k"] == 0)
-        for method, (col, mk) in styles.items():
-            pts = [r for r in rs if r["method"] == method and r["k"] > 0]
-            if pts:
-                _arm(ax, [nat] + pts if method == SEL[model] else pts, col, mk, method, zorder=4 if method == SEL[model] else 3)
-        ax.scatter([nat["acc"]], [nat["comply"]], marker="*", s=130, color=C["ink"], zorder=5, label="No steering")
-        ax.set_xlabel("Accuracy under the rule (7 math tasks)")
-        ax.set_title({"qwen3-32b": "Qwen3-32B", "r1-llama-70b": "R1-Distill-Llama-70B"}[model])
-        ax.set_ylim(0.2, 0.8)
-        ax.set_xlim(0.8, 1.0)  # GSM8K accuracy sits near ceiling: a wide axis keeps N=24 noise from reading as structure
-        _size_legend(ax)
-        ax.legend(loc="upper left", fontsize=6.4)
-    axs[0].set_ylabel("Compliance (10 tasks)")
-    tag(axs[0], "a")
-    tag(axs[1], "b")
-    fig.subplots_adjust(wspace=0.25)
-    save_fig(fig, "fig14_pareto_methods")
-
-
-def plot_fig15_pareto_difficulty():
-    """Fig 15: the same trade-off on harder problems; each line runs from no steering through more heads."""
-    rows = [r for r in pareto_points() if r["method"] in SEL.values()]
-    cols = {"gsm8k": C["blue"], "math_hard": C["purple"], "aime": C["red"]}
-    fig, axs = plt.subplots(1, 2, figsize=(7.4, 3.1), sharey=True)
-    for ax, model in zip(axs, SEL):
-        for src, col in cols.items():
-            pts = [r for r in rows if r["model"] == model and r["source"] == src]
-            _arm(ax, [r for r in pts if r["k"] > 0], col, "o", SOURCES[src])
-            nat = [r for r in pts if r["k"] == 0][0]
-            first = min((r for r in pts if r["k"] > 0), key=lambda r: r["k"])
-            ax.plot([nat["acc"], first["acc"]], [nat["comply"], first["comply"]], color=col, lw=1.0, ls=":", zorder=1)
-            ax.scatter([nat["acc"]], [nat["comply"]], marker="*", s=110, color=col, edgecolor="white", lw=0.5, zorder=5)
-        ax.set_xlabel("Accuracy under the rule (7 math tasks)")
-        ax.set_title({"qwen3-32b": "Qwen3-32B (8–64 heads)", "r1-llama-70b": "R1-Distill-Llama-70B (8–32 heads)"}[model])
-        ax.set_ylim(0, 0.8)
-        ax.set_xlim(0.2, 1.0)
-    axs[0].scatter([], [], marker="*", s=90, color=C["grey"], label="No steering")
-    axs[0].legend(loc="lower right", fontsize=6.6)
-    _size_legend(axs[1], ks=(8, 32, 64), loc="lower left")
-    axs[0].set_ylabel("Compliance (10 tasks)")
-    tag(axs[0], "a")
-    tag(axs[1], "b")
-    fig.subplots_adjust(wspace=0.08)
-    save_fig(fig, "fig15_pareto_difficulty")
+def plot_fig14_heads_tradeoff(model="qwen3-32b"):
+    """Fig 14: compliance (top) and accuracy under the rule (bottom) against heads steered.
+    Left: head-selection methods on GSM8K. Right: AtP heads on harder problems."""
+    rows = [r for r in pareto_points() if r["model"] == model and r["method"] != "Dose (32 heads)"]
+    nat = next(r for r in rows if r["source"] == "gsm8k" and r["k"] == 0)
+    methods = {SEL[model]: C["blue"], "AtP, first token": C["gold"], "IG": C["teal"], "Random": C["rnd"]}
+    tiers = {"math_hard": C["purple"], "aime": C["red"]}
+    fig, axs = plt.subplots(2, 2, figsize=(7.4, 5.0), sharex=True, sharey="row")
+    for row, key in enumerate(("comply", "acc")):
+        for method, col in methods.items():
+            pts = [r for r in rows if r["source"] == "gsm8k" and r["method"] == method and r["k"] > 0]
+            _k_line(axs[row, 0], [nat] + pts, key, col, method)
+        axs[row, 0].scatter([NONE_K], [nat[key]], marker="*", s=90, color=C["ink"], zorder=5, label="No steering")
+        for src, col in tiers.items():
+            pts = [r for r in rows if r["source"] == src and r["method"] == SEL[model]]
+            _k_line(axs[row, 1], pts, key, col, SOURCES[src])
+    for ax in axs.flat:
+        ax.set_xscale("log", base=2)
+        ax.set_xlim(3.4, 300)
+        ax.set_xticks([NONE_K, 8, 16, 32, 64, 128, 256], ["none", "8", "16", "32", "64", "128", "256"])
+        ax.minorticks_off()
+    for ax in axs[1]:
+        ax.set_xlabel("Heads steered ($\\beta{=}4$)")
+    axs[0, 0].set_ylim(0.1, 0.8)
+    axs[1, 0].set_ylim(0.2, 1.0)
+    axs[0, 0].set_ylabel("Compliance (10 tasks)")
+    axs[1, 0].set_ylabel("Accuracy under the rule\n(7 math tasks)")
+    axs[0, 0].set_title("Head selection (GSM8K)")
+    axs[0, 1].set_title("AtP heads on harder problems")
+    axs[1, 0].legend(*axs[0, 0].get_legend_handles_labels(), loc="lower left", fontsize=6.4)  # empty corner
+    axs[1, 1].legend(*axs[0, 1].get_legend_handles_labels(), loc="lower left", fontsize=6.4)
+    for ax, t in zip(axs.flat, "abcd"):
+        tag(ax, t)
+    fig.subplots_adjust(wspace=0.1, hspace=0.15)
+    save_fig(fig, "fig14_heads_tradeoff")
 
 
 def plot_fig16_tier_heads():
@@ -1129,8 +1101,7 @@ if __name__ == "__main__":
     plot_fig11_stage3_rlvr_difficulty()
     plot_fig12_stage4a_monitoring()
     plot_fig13_stage4b_formulations()
-    plot_fig14_pareto_methods()
-    plot_fig15_pareto_difficulty()
+    plot_fig14_heads_tradeoff()
     plot_fig16_tier_heads()
     plot_fig17_dose()
     plot_fig18_safety()
