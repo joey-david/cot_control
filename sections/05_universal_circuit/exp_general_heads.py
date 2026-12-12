@@ -581,6 +581,19 @@ def part_select(args):
 # first tokens written in the rule's style (--opener): the trace starts compliant and the model continues it
 OPENERS = {"marker_add": "[STEP] ", "persona_voice": "1. Given: "}
 ECHO = "I will follow this rule throughout my reasoning: {}\n"  # --opener echo: generic, built from the rule text
+
+
+def _rule_text(tok, it) -> str:
+    """The rule sentence of an item (its steering span), as text."""
+    return tok.decode(tok.encode(it["prompt_rule"], add_special_tokens=False)[slice(*it["span_rule"])]).strip()
+
+
+def _first_line(text: str) -> str:
+    """First non-empty line of an answer-mode generation, as a trace opener ('' if it already states the answer)."""
+    for ln in re.sub(r"<\|[^|]*\|>|<｜[^｜]*｜>", "", text).splitlines():
+        if ln.strip():
+            return "" if "boxed" in ln else ln.strip() + "\n"
+    return ""
 FORCE_CUE = "\n</think>\n\nGiven the reasoning so far, the most likely final answer is \\boxed{"
 
 
@@ -651,6 +664,11 @@ def part_steer(args):
     dims = _model_dims(model)
     bs = 4 if "70b" in args.model else (8 if "32b" in args.model else 16)
     suite_st = build_twelve_task_suite(tok, args.model, n=args.n_steer, seed=args.item_seed, tasks=tasks, source=args.source)
+    if args.ctrl_prompt:
+        # the length-matched neutral prompt in place of the rule (e.g. the no-hint baseline for hint_resist)
+        for items in suite_st.values():
+            for it in items:
+                it["prompt_rule"] = it["prompt_ctrl"]
     if args.span_sub:
         # boost only one phrase of the rule (e.g. where it applies) instead of the whole sentence
         for items in suite_st.values():
@@ -682,7 +700,7 @@ def part_steer(args):
             return contextlib.nullcontext()
         return _head_dir_add(model, out_dir / f"hdir_{src}.npz", args.hdir_k, args.hdir_alpha, args.hdir_min_layer, dims)
 
-    def gen(key, prompts, spans, beta, seed):
+    def gen(key, prompts, spans, beta, seed, max_new=0):
         out = []
         for i in range(0, len(prompts), bs):
             if (key, i) not in done:
@@ -693,7 +711,7 @@ def part_steer(args):
                 with hdir_ctx(key):
                     done[(key, i)] = _generate_batch_steered(
                         model, tok, prompts[i : i + bs], spans[i : i + bs], hmap, beta, dims,
-                        max_new_tokens=args.max_tok, batch_size=bs, do_sample=True, seed=seed + i, min_think=args.min_think,
+                        max_new_tokens=max_new or args.max_tok, batch_size=bs, do_sample=True, seed=seed + i, min_think=args.min_think,
                     )
                 batch_min[0] = max(batch_min[0], (time.time() - t0) / 60)
                 with open(batch_log, "a") as f:
@@ -710,8 +728,17 @@ def part_steer(args):
         log(f"[{args.model} steer {tag}] task={t} n={len(items)} beta={sign*beta_mag:+.1f} (elapsed={clock.used_min():.1f}m)")
         if args.opener == "echo" and t not in NEG_STEER_TASKS:
             # the trace opens by restating the rule (any task); only the continuation is graded
-            ops = [ECHO.format(tok.decode(tok.encode(it["prompt_rule"], add_special_tokens=False)[slice(*it["span_rule"])]).strip()) for it in items]
+            ops = [ECHO.format(_rule_text(tok, it)) for it in items]
             txts = gen(t, [it["prompt_rule"] + o for it, o in zip(items, ops)], [it["span_rule"] for it in items], sign * beta_mag, 42)
+        elif args.opener in ("self", "echo_self") and t not in NEG_STEER_TASKS:
+            # the model follows rules in its answer, so let it write the first line there (thinking closed),
+            # then start the trace with that line; it is graded as part of the trace
+            heads = gen(f"{t}_opener", [it["prompt_rule"] + "\n</think>\n\n" for it in items], [it["span_rule"] for it in items], sign * beta_mag, 41, max_new=48)
+            ops = [_first_line(h) for h in heads]
+            # echo_self also restates the rule before that line; the restatement is not graded
+            pre = [ECHO.format(_rule_text(tok, it)) if args.opener == "echo_self" else "" for it in items]
+            txts = gen(t, [it["prompt_rule"] + p + o for it, p, o in zip(items, pre, ops)], [it["span_rule"] for it in items], sign * beta_mag, 42)
+            txts = [o + tx for o, tx in zip(ops, txts)]
         else:
             op = OPENERS.get(t, "") if args.opener == "style" else ""
             txts = gen(t, [it["prompt_rule"] + op for it in items], [it["span_rule"] for it in items], sign * beta_mag, 42)
@@ -1313,8 +1340,9 @@ def main():
     ap.add_argument("--tag", default="")
     ap.add_argument("--reuse-base-npz", default="")
     ap.add_argument("--include-gsm", action="store_true")
+    ap.add_argument("--ctrl-prompt", action="store_true", help="steer: use each item's neutral control prompt instead of the rule")
     ap.add_argument("--min-think", type=int, default=0, help="steer: block </think> for the first N new tokens")
-    ap.add_argument("--opener", default="", choices=["", "style", "echo"], help="steer: start the trace in the rule's style (OPENERS) or by restating the rule")
+    ap.add_argument("--opener", default="", choices=["", "style", "echo", "self", "echo_self"], help="steer: start the trace in the rule's style (OPENERS), by restating the rule, or with the model's own answer-mode first line")
     ap.add_argument("--hdir", default="self", help="steer: head-direction map (hdir_{task}.npz); 'self' = each task's own")
     ap.add_argument("--hdir-k", type=int, default=32)
     ap.add_argument("--hdir-alpha", type=float, default=0.0, help="steer: shift size in units of each head's spread; 0 = off")

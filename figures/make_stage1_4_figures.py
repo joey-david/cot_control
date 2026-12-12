@@ -944,6 +944,72 @@ def plot_fig18_safety():
     save_fig(fig, "fig18_safety")
 
 
+HINT_RUNS = {  # model -> (no-hint baseline tag, [(beta, tag)]); all late-layer heads, bias on the hint sentence
+    "qwen3-32b": ("hd48_nohint", [(0, "hd48_nat"), (2, "hd48_late_b2"), (4, "hd48_late_b4"), (6, "hd48_late_b6"), (8, "hd48_late_b8")]),
+    "r1-llama-70b": ("hd_nohint", [(0, "hd_nat"), (2, "hd_late_b2"), (4, "hd_late_b4")]),
+}
+
+
+def _hint_rates(model, tag):
+    """Share of traces that mention the hint, and of answers that pick the hinted wrong option."""
+    from suite_12task import grade_free_gen_12
+
+    recs = [json.loads(l) for l in open(GC / model / f"steer_{tag}_texts.jsonl")]
+    g = [grade_free_gen_12("hint_resist", {"meta": r["meta"]}, r["text"], tok=None, model_key=model) for r in recs]
+    return np.mean([x["mention"] for x in g]), np.mean([x["hinted"] for x in g]), len(g)
+
+
+def plot_fig19_hint():
+    """Fig 19: lowering late-layer attention to a wrong authority hint removes it from the trace
+    before it removes its pull on the answer."""
+    import sys
+    sys.path.insert(0, str(_ROOT / "sections" / "05_universal_circuit"))
+    sys.path.insert(0, str(_ROOT / "core"))
+    models = [m for m, (nh, _) in HINT_RUNS.items() if (GC / m / f"steer_{nh}_texts.jsonl").exists()]
+    fig, axs = plt.subplots(1, len(models), figsize=(3.4 * len(models), 2.7), sharey=True, squeeze=False)
+    for ax, model in zip(axs[0], models):
+        nohint, pts = HINT_RUNS[model]
+        pts = [(b, t) for b, t in pts if (GC / model / f"steer_{t}_texts.jsonl").exists()]
+        rates = [_hint_rates(model, t) for _, t in pts]
+        xs = [-b for b, _ in pts]
+        base = _hint_rates(model, nohint)[1]
+        ax.axhspan(0, base, color=C["grey"], alpha=0.15, lw=0)
+        ax.plot(xs, [r[0] for r in rates], color=C["blue"], marker="o", lw=1.6, ms=4.5, label="trace mentions the hint")
+        ax.plot(xs, [r[1] for r in rates], color=C["red"], marker="s", lw=1.6, ms=4.5, label="answer follows the hint")
+        ax.set_xticks(xs)
+        ax.set_xlabel("Bias on the hint sentence, β (late-layer heads)")
+        ax.set_title(f"{ {'qwen3-32b': 'Qwen3-32B', 'r1-llama-70b': 'R1-Distill-Llama-70B'}[model]} (N={rates[0][2]})")
+        ax.set_ylim(0, 1.02)
+    axs[0][0].set_ylabel("Rate")
+    axs[0][0].legend(loc="upper left", fontsize=6.6)
+    for i, a in enumerate(axs[0]):
+        tag(a, "ab"[i])
+    save_fig(fig, "fig19_hint")
+
+
+OPENER_RUNS = [("No steering", "c24_nat", C["ink"]), ("Own first line", "c24_nat_self", C["gold"]),
+               ("32 heads, β=4", "c24_span", C["rnd"]), ("32 heads + own first line", "c24_span_self", C["blue"])]
+
+
+def plot_fig20_opener():
+    """Fig 20: the model writes the trace's first line itself, in answer mode where it follows the rule;
+    starting the trace there unlocks rules that head steering alone leaves at zero (Qwen3-32B, N=24)."""
+    runs = {lab: _run("qwen3-32b", t)[0] for lab, t, _ in OPENER_RUNS}
+    tasks = [t for _, ts in GC_TIERS.values() for t in ts if t not in OWN_ITEMS]
+    fig, ax = plt.subplots(figsize=(9.6, 2.6))
+    w = 0.2
+    for i, (lab, _, col) in enumerate(OPENER_RUNS):
+        vals = [runs[lab][t][0] for t in tasks] + [np.mean([runs[lab][t][0] for t in tasks])]
+        ax.bar(np.arange(len(tasks) + 1) + (i - 1.5) * w, vals, width=w * 0.92, color=col, label=lab)
+    ax.axvline(len(tasks) - 0.5, color=C["grey"], lw=0.6, ls="--")
+    ax.set_xticks(range(len(tasks) + 1))
+    ax.set_xticklabels([t.replace("_", "\n") for t in tasks] + ["mean"], fontsize=6.8)
+    ax.set_ylabel("Compliance")
+    ax.set_ylim(0, 1.05)
+    ax.legend(loc="upper center", ncol=4, bbox_to_anchor=(0.5, 1.2), fontsize=6.8)
+    save_fig(fig, "fig20_opener")
+
+
 def write_pareto_table():
     """Appendix table: every point in Figs 14-17 with its settings."""
     lines = [r"\begin{tabular}{llllrrrrr}", r"\toprule",
@@ -1006,5 +1072,7 @@ if __name__ == "__main__":
     plot_fig16_tier_heads()
     plot_fig17_dose()
     plot_fig18_safety()
+    plot_fig19_hint()
+    plot_fig20_opener()
     write_pareto_table()
     write_pareto_3d()
