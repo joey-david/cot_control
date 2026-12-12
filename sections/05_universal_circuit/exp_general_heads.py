@@ -887,7 +887,7 @@ def part_atp_trace(args):
     tok, model = _load_eager(args.model)
     dims = _model_dims(model)
     items = _trace_items(tok, args.model, out_dir, args.trace_runs.split(","), args.n_steer, args.max_trace_tok)
-    for t in TASKS_12:
+    for t in ([t.strip() for t in args.tasks.split(",") if t.strip()] if args.tasks else TASKS_12):
         fit = [x for x in items[t] if x["item"] % 2 == 0]
         cls = {True: [x for x in fit if x["comply"]][: args.n_fit], False: [x for x in fit if not x["comply"]][: args.n_fit]}
         acc = np.zeros((len(betas), dims["n_layers"], dims["n_heads"]))
