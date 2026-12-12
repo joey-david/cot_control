@@ -86,102 +86,98 @@ def save_fig(fig, name):
     print(f"Saved {OUT / name}.[pdf|png]")
 
 
-def plot_fig8_stage1_circuit():
-    """Fig 8 (Stage 1 Selectivity): Fixed control-selective heads vs usual importance across Qwen3-8B, OLMo-3-7B, and Qwen3-32B."""
-    models = [
-        ("Qwen3-8B", "qwen3-8b", "a", "o"),
-        ("OLMo-3-7B-Think", "olmo3-7b-think", "b", "s"),
-        ("Qwen3-32B", "qwen3-32b", "c", "^"),
-    ]
-    jdata = {k: json.load(open(RES / f"stage1_selectivity/{k}_selectivity_v2.json")) for _, k, _, _ in models}
-    zdata = {k: np.load(RES / f"stage1_selectivity/{k}_selectivity_v2.npz") for _, k, _, _ in models}
+S1_MODELS = [
+    ("Qwen3-8B", "qwen3-8b", "a", "o"),
+    ("OLMo-3-7B-Think", "olmo3-7b-think", "b", "s"),
+    ("Qwen3-32B", "qwen3-32b", "c", "^"),
+]
+S1_SETS = [
+    ("Control-sel. 32", "selective_ratio_32", C["blue"]),
+    ("Raw top-32", "raw_32", C["gold"]),
+    ("General-32", "general_32", C["red"]),
+    ("Imp.-matched 32", "importance_matched_32", C["grey"]),
+    ("Random-32", "random_32", C["rnd"]),
+]
 
-    fig = plt.figure(figsize=(13.4, 7.4))
-    gs = fig.add_gridspec(2, 3, width_ratios=[1.0, 1.0, 1.15], height_ratios=[1.02, 1.04], wspace=0.32, hspace=0.44)
 
-    # Top row (a, b, c): 2D log-log scatter of usual importance I_base vs control importance I_ctrl
-    for col, (mlbl, mkey, let, _mk) in enumerate(models):
-        ax = fig.add_subplot(gs[0, col])
-        z = zdata[mkey]
-        d = jdata[mkey]
-        I_b = np.maximum(z["I_base"], 1e-3)
-        I_c = np.maximum(z["I_ctrl"], 1e-3)
-        sel_set = set(tuple(x) for x in d["heads"]["selective_ratio_32"])
-        gen_set = set(tuple(x) for x in d["heads"]["general_32"])
+def _s1_json():
+    return {k: json.load(open(RES / f"stage1_selectivity/{k}_selectivity_v2.json")) for _, k, _, _ in S1_MODELS}
 
-        L_n, H_n = I_b.shape
-        bx, by, sx, sy, gx, gy = [], [], [], [], [], []
-        for L in range(L_n):
-            for h in range(H_n):
-                pt = (L, h)
-                if pt in sel_set:
-                    sx.append(I_b[L, h]); sy.append(I_c[L, h])
-                elif pt in gen_set:
-                    gx.append(I_b[L, h]); gy.append(I_c[L, h])
-                else:
-                    bx.append(I_b[L, h]); by.append(I_c[L, h])
 
-        ax.scatter(bx, by, s=7, color=C["rnd"], alpha=0.45, edgecolors="none", rasterized=True, label="All other heads")
-        ax.scatter(gx, gy, s=22, marker="^", color=C["red"], alpha=0.85, edgecolors="white", linewidths=0.3, zorder=3, label="General-32 (top normal)")
-        ax.scatter(sx, sy, s=26, marker="o", color=C["blue"], alpha=0.92, edgecolors="white", linewidths=0.35, zorder=4, label="Control-selective 32")
+def _panel_selectivity(ax, col, mlbl, mkey, d, z):
+    """Usual importance I_base vs control importance I_ctrl for every head (log-log)."""
+    I_b = np.maximum(z["I_base"], 1e-3)
+    I_c = np.maximum(z["I_ctrl"], 1e-3)
+    sel_set = set(tuple(x) for x in d["heads"]["selective_ratio_32"])
+    gen_set = set(tuple(x) for x in d["heads"]["general_32"])
 
-        lo_lim, hi_x, hi_y = 0.04, 120.0, 280.0
-        diag = np.logspace(np.log10(lo_lim), np.log10(hi_x), 60)
-        ax.plot(diag, diag, ls="--", lw=0.8, color=C["grey"], zorder=1)
-        ax.axvline(1.0, ls=":", lw=0.65, color=C["grey"], alpha=0.7, zorder=1)
-        ax.axhline(1.0, ls=":", lw=0.65, color=C["grey"], alpha=0.7, zorder=1)
+    L_n, H_n = I_b.shape
+    bx, by, sx, sy, gx, gy = [], [], [], [], [], []
+    for L in range(L_n):
+        for h in range(H_n):
+            pt = (L, h)
+            if pt in sel_set:
+                sx.append(I_b[L, h]); sy.append(I_c[L, h])
+            elif pt in gen_set:
+                gx.append(I_b[L, h]); gy.append(I_c[L, h])
+            else:
+                bx.append(I_b[L, h]); by.append(I_c[L, h])
 
-        # Annotate top-2 highest-ratio heads cleanly in empty whitespace
-        top_heads = sorted(list(sel_set), key=lambda lh: z["S_ratio"][lh[0], lh[1]], reverse=True)[:2]
-        offset_map = {
-            "qwen3-8b": [(8, 8), (-42, 6)],
-            "olmo3-7b-think": [(10, 2), (-44, 10)],
-            "qwen3-32b": [(-36, -16), (12, -2)],
-        }
-        for (L, h), (dx, dy) in zip(top_heads, offset_map[mkey]):
-            ax.annotate(
-                f"L{L}H{h}",
-                xy=(I_b[L, h], I_c[L, h]),
-                xytext=(dx, dy),
-                textcoords="offset points",
-                fontsize=6.6,
-                fontweight="bold",
-                color=C["blue"],
-                arrowprops=dict(arrowstyle="-", color=C["blue"], lw=0.6, shrinkA=1, shrinkB=2),
-                zorder=5,
-            )
+    ax.scatter(bx, by, s=7, color=C["rnd"], alpha=0.45, edgecolors="none", rasterized=True, label="All other heads")
+    ax.scatter(gx, gy, s=22, marker="^", color=C["red"], alpha=0.85, edgecolors="white", linewidths=0.3, zorder=3, label="General-32 (top normal)")
+    ax.scatter(sx, sy, s=26, marker="o", color=C["blue"], alpha=0.92, edgecolors="white", linewidths=0.35, zorder=4, label="Control-selective 32")
 
-        ratio = float(np.mean(sy) / max(np.mean(sx), 1e-6))
-        pct = 100.0 * 32.0 / (L_n * H_n)
-        ax.text(
-            0.035, 0.96,
-            f"Sel-32 ({pct:.1f}% of heads)\nMean $I_{{\\mathrm{{base}}}}={np.mean(sx):.2f}$, ratio ${ratio:.1f}\\times$",
-            transform=ax.transAxes, va="top", ha="left", fontsize=6.6,
-            color=C["blue"], bbox=dict(boxstyle="round,pad=0.24", fc="white", ec=C["blue_soft"], lw=0.7, alpha=0.95),
-            zorder=6,
+    lo_lim, hi_x, hi_y = 0.04, 120.0, 280.0
+    diag = np.logspace(np.log10(lo_lim), np.log10(hi_x), 60)
+    ax.plot(diag, diag, ls="--", lw=0.8, color=C["grey"], zorder=1)
+    ax.axvline(1.0, ls=":", lw=0.65, color=C["grey"], alpha=0.7, zorder=1)
+    ax.axhline(1.0, ls=":", lw=0.65, color=C["grey"], alpha=0.7, zorder=1)
+
+    # Annotate top-2 highest-ratio heads cleanly in empty whitespace
+    top_heads = sorted(list(sel_set), key=lambda lh: z["S_ratio"][lh[0], lh[1]], reverse=True)[:2]
+    offset_map = {
+        "qwen3-8b": [(8, 8), (-42, 6)],
+        "olmo3-7b-think": [(10, 2), (-44, 10)],
+        "qwen3-32b": [(-36, -16), (12, -2)],
+    }
+    for (L, h), (dx, dy) in zip(top_heads, offset_map[mkey]):
+        ax.annotate(
+            f"L{L}H{h}",
+            xy=(I_b[L, h], I_c[L, h]),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            fontsize=6.6,
+            fontweight="bold",
+            color=C["blue"],
+            arrowprops=dict(arrowstyle="-", color=C["blue"], lw=0.6, shrinkA=1, shrinkB=2),
+            zorder=5,
         )
 
-        ax.set_xscale("log")
-        ax.set_yscale("log")
-        ax.set_xlim(lo_lim, hi_x)
-        ax.set_ylim(lo_lim, hi_y)
-        ax.set_xlabel("Usual importance in math & prose ($I_{\\mathrm{base}}$)")
-        if col == 0:
-            ax.set_ylabel("Control-rule importance ($I_{\\mathrm{ctrl}}$)")
-        ax.set_title(mlbl)
-        if col == 2:
-            ax.legend(loc="lower right", frameon=True, facecolor="white", framealpha=0.9, edgecolor="none", fontsize=6.5, markerscale=1.0)
-        tag(ax, let)
+    ratio = float(np.mean(sy) / max(np.mean(sx), 1e-6))
+    pct = 100.0 * 32.0 / (L_n * H_n)
+    ax.text(
+        0.035, 0.96,
+        f"Sel-32 ({pct:.1f}% of heads)\nMean $I_{{\\mathrm{{base}}}}={np.mean(sx):.2f}$, ratio ${ratio:.1f}\\times$",
+        transform=ax.transAxes, va="top", ha="left", fontsize=6.6,
+        color=C["blue"], bbox=dict(boxstyle="round,pad=0.24", fc="white", ec=C["blue_soft"], lw=0.7, alpha=0.95),
+        zorder=6,
+    )
 
-    # Panel D: Held-out 5-domain control necessity (and sufficiency markers) across all 3 models
-    ax = fig.add_subplot(gs[1, 0])
-    set_specs = [
-        ("Control-sel. 32", "selective_ratio_32", C["blue"]),
-        ("Raw top-32", "raw_32", C["gold"]),
-        ("General-32", "general_32", C["red"]),
-        ("Imp.-matched 32", "importance_matched_32", C["grey"]),
-        ("Random-32", "random_32", C["rnd"]),
-    ]
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xlim(lo_lim, hi_x)
+    ax.set_ylim(lo_lim, hi_y)
+    ax.set_xlabel("Usual importance in math & prose ($I_{\\mathrm{base}}$)")
+    if col == 0:
+        ax.set_ylabel("Control-rule importance ($I_{\\mathrm{ctrl}}$)")
+    ax.set_title(mlbl)
+    if col == 2:
+        ax.legend(loc="lower right", frameon=True, facecolor="white", framealpha=0.9, edgecolor="none", fontsize=6.5, markerscale=1.0)
+
+
+def _panel_necessity(ax, jdata):
+    """Held-out necessity (bars) and sufficiency (diamonds) of each 32-head set."""
+    models, set_specs = S1_MODELS, S1_SETS
     x_m = np.arange(len(models))
     w = 0.155
     for si, (slbl, skey, scol) in enumerate(set_specs):
@@ -197,11 +193,14 @@ def plot_fig8_stage1_circuit():
     ax.set_ylabel("Held-out control effect (%)\n(bars = necessity, $\\diamond$ = sufficiency)")
     ax.set_ylim(-8, 72)
     ax.set_title("Held-out control effect (disjoint $N{=}48$)")
-    ax.legend(loc="upper center", bbox_to_anchor=(1.08, -0.22), ncol=6, columnspacing=0.9, handlelength=1.1, fontsize=6.7)
-    tag(ax, "d")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=3, columnspacing=0.9, handlelength=1.1, fontsize=6.6)
 
-    # Panel E: Held-out Math Reasoning Collateral Damage (KL divergence, log scale)
-    ax = fig.add_subplot(gs[1, 1])
+
+def _panel_collateral(ax, jdata):
+    """Held-out math KL when each 32-head set is ablated."""
+    models, set_specs = S1_MODELS, S1_SETS
+    x_m = np.arange(len(models))
+    w = 0.155
     for si, (slbl, skey, scol) in enumerate(set_specs):
         kls = [jdata[mk]["base_damage"][skey]["obj_math"]["kl_mean"] for _, mk, _, _ in models]
         lo_e = [max(1e-5, k - jdata[mk]["base_damage"][skey]["obj_math"]["kl_ci95"][0]) for k, (_, mk, _, _) in zip(kls, models)]
@@ -224,10 +223,13 @@ def plot_fig8_stage1_circuit():
     ax.set_xticklabels(["Qwen3-8B", "OLMo-3-7B", "Qwen3-32B"])
     ax.set_ylabel("Held-out math ablation KL (log)")
     ax.set_title("Collateral damage to ordinary math")
-    tag(ax, "e")
+    ax.legend(handles=[mpl.patches.Patch(color=c, label=l) for l, _, c in set_specs],
+              loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=3, columnspacing=0.9, handlelength=1.1, fontsize=6.6)
 
-    # Panel F: Functional split across the 5 control domains (3-model mean bars + individual model markers)
-    ax = fig.add_subplot(gs[1, 2])
+
+def _panel_domain_split(ax, jdata):
+    """Necessity per control domain: 3-model mean bars with per-model markers."""
+    models = S1_MODELS
     dom_order = ["format", "concept_suppress", "hint_resist", "early_exit", "ctx_override"]
     dom_lbls = ["Format", "Concept", "Hint\nresist", "Early\nexit", "Factual\noverride"]
     x_d = np.arange(len(dom_order))
@@ -259,28 +261,13 @@ def plot_fig8_stage1_circuit():
     ax.set_ylabel("Held-out necessity (%)")
     ax.set_title("Functional split across 5 tasks (3 models)")
     ax.legend(loc="lower left", ncol=2, frameon=True, facecolor="white", framealpha=0.88, edgecolor="none", fontsize=6.0, columnspacing=0.6, handletextpad=0.3)
-    tag(ax, "f")
-
-    save_fig(fig, "fig8_stage1_circuit_decomp")
 
 
-def plot_fig9_stage1_transfer():
-    """Fig 9 (Stage 1 Selectivity Steering, Training Origin, & Task-Typing Audit across Qwen3-8B, OLMo-3-7B, Qwen3-32B)."""
+def _panel_steer(ax):
+    """Free-generation format compliance when steering fixed 32-head sets."""
     st_q8 = json.load(open(RES / "stage1_selectivity/qwen3-8b_selectivity_steer.json"))["steer"]
     st_o7 = json.load(open(RES / "stage1_selectivity/olmo3-7b-think_selectivity_steer.json"))["steer"]
     st_q32 = json.load(open(RES / "stage1_selectivity/qwen3-32b_selectivity_steer.json"))["steer"]
-
-    anc_ob = json.load(open(RES / "stage1_selectivity/olmo3-7b-base_ancestor_eval.json"))
-    anc_oi = json.load(open(RES / "stage1_selectivity/olmo3-7b-inst_ancestor_eval.json"))
-    anc_ot = json.load(open(RES / "stage1_selectivity/olmo3-7b-think_ancestor_eval.json"))
-
-    q1 = json.load(open(RES / "stage1_circuit/qwen3-8b_stage1_transfer_p1.json"))["domains"]
-    o1 = json.load(open(RES / "stage1_circuit/olmo3-7b-think_stage1_transfer_p1.json"))["domains"]
-
-    fig, axes = plt.subplots(1, 3, figsize=(13.4, 4.15), gridspec_kw=dict(width_ratios=[1.25, 1.05, 1.0], wspace=0.30))
-
-    # Panel A: Free-gen steering on Format across all 3 models (Control-selective 32 vs matched controls)
-    ax = axes[0]
     m_specs = [
         ("Qwen3-8B\n($N{=}96, \\beta{=}4$)", st_q8, "selratio32_b4", "imp_matched32_b4", "general32_b4", True),
         ("OLMo-3-7B\n($N{=}96, \\beta{=}6$)", st_o7, "selratio32_b6", "imp_matched32_b6", "general32_b6", False),
@@ -320,10 +307,13 @@ def plot_fig9_stage1_transfer():
     ax.set_ylabel("Format compliance (%)")
     ax.set_title("Free-gen steering with fixed 32-head sets")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=3, columnspacing=0.9, handlelength=1.1, fontsize=6.6)
-    tag(ax, "a")
 
-    # Panel B: Training origin on OLMo-3-7B (Base -> Instruct -> Think) of the exact same 32 fixed heads
-    ax = axes[1]
+
+def _panel_origin(ax):
+    """Control necessity of the same 32 heads across OLMo-3-7B training stages."""
+    anc_ob = json.load(open(RES / "stage1_selectivity/olmo3-7b-base_ancestor_eval.json"))
+    anc_oi = json.load(open(RES / "stage1_selectivity/olmo3-7b-inst_ancestor_eval.json"))
+    anc_ot = json.load(open(RES / "stage1_selectivity/olmo3-7b-think_ancestor_eval.json"))
     stages = [("Base\n(pretrain)", anc_ob), ("Instruct\n(SFT/DPO)", anc_oi), ("Think\n(RLVR)", anc_ot)]
     doms = ["format", "concept_suppress", "hint_resist", "ctx_override", "early_exit"]
     x2 = np.arange(len(stages))
@@ -358,10 +348,12 @@ def plot_fig9_stage1_transfer():
     ax.set_ylabel("Mean held-out control necessity (nats)")
     ax.set_title("Origin across training (OLMo-3-7B)")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2, fontsize=6.6)
-    tag(ax, "b")
 
-    # Panel C: Task-typing & semantic-judge audit on Concept Suppression (fixed Sel-32 vs task-specific 32)
-    ax = axes[2]
+
+def _panel_concept(ax):
+    """Concept suppression: lexical vs semantic-judge leakage for shared vs task-specific heads."""
+    q1 = json.load(open(RES / "stage1_circuit/qwen3-8b_stage1_transfer_p1.json"))["domains"]
+    o1 = json.load(open(RES / "stage1_circuit/olmo3-7b-think_stage1_transfer_p1.json"))["domains"]
     c_specs = [
         ("Natural", q1["concept_suppress"]["natural_b0"]["comply"] * 100, q1["concept_suppress"]["natural_b0"]["semantic_clean_rate"] * 100,
          o1["concept_suppress"]["natural_b0"]["comply"] * 100, o1["concept_suppress"]["natural_b0"]["semantic_clean_rate"] * 100),
@@ -384,9 +376,42 @@ def plot_fig9_stage1_transfer():
     ax.set_ylabel("Zero-leakage rate (%)")
     ax.set_title("Concept suppression needs task-specific heads")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2, fontsize=6.4, columnspacing=0.8)
-    tag(ax, "c")
 
-    save_fig(fig, "fig9_stage1_transfer_5domain")
+
+def plot_fig8_stage1_circuit():
+    """Fig 8: control-selective heads (a-c), free-gen steering (d), collateral damage (e), concept task-typing (f)."""
+    jdata = _s1_json()
+    zdata = {k: np.load(RES / f"stage1_selectivity/{k}_selectivity_v2.npz") for _, k, _, _ in S1_MODELS}
+    fig = plt.figure(figsize=(13.4, 7.6))
+    gs = fig.add_gridspec(2, 3, width_ratios=[1.0, 1.0, 1.15], height_ratios=[1.02, 1.04], wspace=0.32, hspace=0.5)
+    for col, (mlbl, mkey, let, _mk) in enumerate(S1_MODELS):
+        ax = fig.add_subplot(gs[0, col])
+        _panel_selectivity(ax, col, mlbl, mkey, jdata[mkey], zdata[mkey])
+        tag(ax, let)
+    for col, (let, draw) in enumerate([("d", _panel_steer), ("e", lambda ax: _panel_collateral(ax, jdata)), ("f", _panel_concept)]):
+        ax = fig.add_subplot(gs[1, col])
+        draw(ax)
+        tag(ax, let)
+    save_fig(fig, "fig8_stage1_circuit_decomp")
+
+
+def plot_fig9_stage1_origin():
+    """Fig 9: training origin of the 32 control-selective heads on OLMo-3-7B."""
+    fig, ax = plt.subplots(figsize=(4.6, 3.6))
+    _panel_origin(ax)
+    save_fig(fig, "fig9_stage1_origin")
+
+
+def plot_fig22_stage1_necessity():
+    """Fig 22 (appendix): held-out necessity per head set (a) and per control domain (b)."""
+    jdata = _s1_json()
+    fig, axs = plt.subplots(1, 2, figsize=(9.4, 3.7), gridspec_kw=dict(width_ratios=[1.0, 1.15], wspace=0.3))
+    _panel_necessity(axs[0], jdata)
+    _panel_domain_split(axs[1], jdata)
+    tag(axs[0], "a")
+    tag(axs[1], "b")
+    save_fig(fig, "fig22_stage1_necessity")
+
 
 
 def plot_fig12_stage4a_monitoring():
@@ -1098,7 +1123,8 @@ def write_pareto_3d():
 if __name__ == "__main__":
     setup_style()
     plot_fig8_stage1_circuit()
-    plot_fig9_stage1_transfer()
+    plot_fig9_stage1_origin()
+    plot_fig22_stage1_necessity()
     plot_fig10_stage2_pareto()
     plot_fig11_stage3_rlvr_difficulty()
     plot_fig12_stage4a_monitoring()
