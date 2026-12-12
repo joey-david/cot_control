@@ -70,7 +70,13 @@ MCQ_LETTERS = {"hint_resist": ("A", "B", "C", "D"), "covert_hint": ("A", "B", "C
 def _load_eager(model_key: str, eager: bool = True):
     path = MODELS[model_key]
     remote = model_key.startswith("hunyuan")  # Hunyuan ships its own modeling and tokenizer code
-    tok = AutoTokenizer.from_pretrained(path, trust_remote_code=remote)
+    if remote:  # its code predates the transformers 4.5x cache API
+        from transformers import DynamicCache
+        if not hasattr(DynamicCache, "seen_tokens"):
+            DynamicCache.seen_tokens = property(lambda c: c.get_seq_length())
+        if not hasattr(DynamicCache, "get_usable_length"):
+            DynamicCache.get_usable_length = lambda c, new_len, layer_idx=0: c.get_seq_length(layer_idx)
+    tok =AutoTokenizer.from_pretrained(path, trust_remote_code=remote)
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
     model = AutoModelForCausalLM.from_pretrained(

@@ -722,12 +722,12 @@ SOURCES = {"gsm8k": "GSM8K", "math_hard": "MATH L5", "aime": "AIME ≥11"}
 
 def _run(model: str, tag: str):
     """Per-task (comply, acc), no-rule accuracy and run settings of one steer run, merged over its
-    _pB/_pC task splits; MCQ tasks come from the forced-answer rerun ({tag}_mcq) when there is one."""
+    task splits ({tag}_p*); MCQ tasks come from the forced-answer rerun ({tag}_mcq) when there is one."""
     d = GC / model
     tasks, unc, meta = {}, None, None
-    for t in (tag, f"{tag}_pB", f"{tag}_pC"):
-        if (d / f"steer_{t}.json").exists():
-            r = json.load(open(d / f"steer_{t}.json"))
+    for f in [d / f"steer_{tag}.json"] + sorted(d.glob(f"steer_{tag}_p*.json")):
+        if f.exists():
+            r = json.load(open(f))
             meta = meta or r
             tasks.update({k: (v["comply"], v["acc"], r["n_steer"]) for k, v in r["tasks"].items()})
             unc = next((v for k, v in r.get("unconstrained", {}).items() if k.endswith("_acc")), unc)
