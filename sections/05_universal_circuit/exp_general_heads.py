@@ -29,7 +29,7 @@ for _p in (str(_ROOT), str(_ROOT / "core"), str(_ROOT / "sections" / "05_univers
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from common import Clock, MODELS, boot_ci, dump, extract_answer, get_git_hash, log, same
+from common import Clock, MODELS, boot_ci, build_prompt, dump, extract_answer, get_git_hash, log, same
 from exp_stage1_circuit import (
     _generate_batch_steered,
     _group_by_layer,
@@ -720,6 +720,17 @@ def part_steer(args):
                 assert i >= 0, f"--span-sub {args.span_sub!r} not in rule"
                 it["span_rule"] = (len(tok.encode(p[:i], add_special_tokens=False)),
                                    len(tok.encode(p[: i + len(args.span_sub)], add_special_tokens=False)))
+    if args.span_user:
+        # rule-agnostic boost: bias the whole user message (problem and any instruction), located from the
+        # chat template alone, so no knowledge of where (or whether) a rule sits is needed
+        sent = "\x00USER\x00"
+        pre, post = build_prompt(tok, sent, args.model, thinking=True).split(sent)
+        for items in suite_st.values():
+            for it in items:
+                p = it["prompt_rule"]
+                assert p.startswith(pre) and p.endswith(post), "prompt does not follow the plain chat template"
+                it["span_rule"] = (len(tok.encode(pre, add_special_tokens=False)),
+                                   len(tok.encode(p[: len(p) - len(post)], add_special_tokens=False)))
 
     # every finished generation batch is saved; a job stops before a batch it cannot finish within
     # --budget-min, so the next job of the chain starts it fresh instead of losing it to the wall time
@@ -1412,6 +1423,7 @@ def main():
     ap.add_argument("--hdir-alpha", type=float, default=0.0, help="steer: shift size in units of each head's spread; 0 = off")
     ap.add_argument("--hdir-min-layer", type=int, default=0)
     ap.add_argument("--span-sub", default="", help="steer: bias only this phrase of the rule")
+    ap.add_argument("--span-user", action="store_true", help="steer: bias the whole user message instead of the rule (rule-agnostic)")
     ap.add_argument("--force-close", action="store_true", help="cue the likeliest boxed answer on traces that hit --max-tok")
     ap.add_argument("--no-tf-eval", action="store_true")
     ap.add_argument("--resume", action="store_true")
