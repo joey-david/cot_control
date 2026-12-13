@@ -1097,7 +1097,8 @@ def part_verify(args):
     clock = Clock(args.budget_min)
     out_dir = Path(args.out) / args.model
     beta = float(args.betas.split(",")[0])
-    out_json = out_dir / f"verify_b{beta:g}.json"
+    shard, n_shard = (int(x) for x in args.shard.split("/"))
+    out_json = out_dir / (f"verify_b{beta:g}.json" if n_shard == 1 else f"verify_b{beta:g}_s{shard}.json")
     res = json.load(open(out_json)) if out_json.exists() else {"git_hash": get_git_hash(), "beta": beta, "heads": {}}
     maps, _ = _atp_task_maps(out_dir, beta, args.map_prefix)
     score = _atp_general_scores(maps)["mean"]
@@ -1109,7 +1110,7 @@ def part_verify(args):
         atp_top = _top_heads(score, args.pool)
     ig_sets = json.load(open(out_dir / "head_sets.json"))["sets"] if (out_dir / "head_sets.json").exists() else {}
     ig_top = [tuple(x) for x in ig_sets.get(f"gen_ratio_{args.pool // 2}", [])]
-    pool = list(dict.fromkeys([tuple(h) for h in atp_top] + ig_top))
+    pool = list(dict.fromkeys([tuple(h) for h in atp_top] + ig_top))[shard::n_shard]  # parallel jobs take every n-th candidate
     tok, model = _load_eager(args.model)
     dims = _model_dims(model)
     suite = build_twelve_task_suite(tok, args.model, n=args.n_verify, seed=0)
@@ -1222,9 +1223,9 @@ def part_atp_select(args):
             sl = _atp_general_scores(maps, exclude_tier=tn)["mean"]
             for k in (16, 32):
                 sets[f"{P}_loto_{tn}_b{beta:g}_{k}"] = _top_heads(sl, k)
-        vf = out_dir / f"verify_b{beta:g}.json"
-        if vf.exists():
-            ver = json.load(open(vf))["heads"]
+        vfs = sorted(out_dir.glob(f"verify_b{beta:g}.json")) + sorted(out_dir.glob(f"verify_b{beta:g}_s*.json"))
+        if vfs:
+            ver = {k: v for vf in vfs for k, v in json.load(open(vf))["heads"].items()}
             heads = [tuple(int(x) for x in k.split(",")) for k in ver]
             g = np.array([[ver[k]["gains"][t] for t in TASKS_12] for k in ver])  # [P, 12]
             g = g / (np.abs(g).mean(axis=0, keepdims=True) + 1e-12)  # each task counts equally
@@ -1351,6 +1352,7 @@ def main():
     ap.add_argument("--set", default="", help="steer: head-set name from head_sets.json or atp_sets.json (overrides --arm/--k)")
     ap.add_argument("--sets", default="", help="tfsteer: comma-separated head-set names")
     ap.add_argument("--pool", type=int, default=128, help="verify: AtP top-N plus IG top-N/2 candidates")
+    ap.add_argument("--shard", default="0/1", help="verify: i/n, this job checks every n-th candidate from i (one output file per shard)")
     ap.add_argument("--pool-strata", type=int, default=1, help="verify: split the AtP pool evenly across this many depth bands")
     ap.add_argument("--n-verify", type=int, default=6, help="verify: fit items per task / math items")
     ap.add_argument("--map-prefix", default="atp", help="atp_select: per-task map files ({prefix}_{task}.npz): atp or atptr")
