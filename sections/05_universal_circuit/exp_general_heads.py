@@ -1149,11 +1149,11 @@ def _load_sets(out_dir: Path) -> Dict[str, Any]:
 def part_greedy(args):
     """Accept/reject scan down the verified single-head ranking: keep a head only if the exact
     set-level gain on fit items rises (worst tier for --greedy-obj min, mean otherwise) and
-    math KL stays under --kl-cap. Writes greedy_{obj}_b{beta} sets (each prefix size) to atp_sets.json."""
+    math KL stays under --kl-cap. Reads the ver_* ranking from {map_prefix}_sets.json; writes greedy_{obj}_b{beta}.json."""
     clock = Clock(args.budget_min)
     out_dir = Path(args.out) / args.model
     beta = float(args.betas.split(",")[0])
-    order = [tuple(h) for h in json.load(open(out_dir / "atp_sets.json"))["sets"][f"ver_v{args.greedy_obj}_b{beta:g}_128"]]
+    order = [tuple(h) for h in json.load(open(out_dir / f"{args.map_prefix}_sets.json"))["sets"][f"ver_v{args.greedy_obj}_b{beta:g}_128"]]
     tok, model = _load_eager(args.model)
     dims = _model_dims(model)
     nH = dims["n_heads"]
@@ -1223,7 +1223,7 @@ def part_atp_select(args):
             for k in (16, 32):
                 sets[f"{P}_loto_{tn}_b{beta:g}_{k}"] = _top_heads(sl, k)
         vf = out_dir / f"verify_b{beta:g}.json"
-        if vf.exists() and P == "atp":
+        if vf.exists():
             ver = json.load(open(vf))["heads"]
             heads = [tuple(int(x) for x in k.split(",")) for k in ver]
             g = np.array([[ver[k]["gains"][t] for t in TASKS_12] for k in ver])  # [P, 12]
