@@ -1061,8 +1061,14 @@ def _atp_task_maps(out_dir: Path, beta: float, prefix: str = "atp") -> Tuple[Dic
     """Per-task AtP maps (files {prefix}_{task}.npz) and math-cost map at the requested beta."""
     maps = {}
     for t in TASKS_12:
-        z = np.load(out_dir / f"{prefix}_{t}.npz")
-        maps[t] = z["score"][list(z["betas"]).index(beta)].astype(np.float64)
+        f = out_dir / f"{prefix}_{t}.npz"
+        if f.exists():  # a task with no map counts as an empty one
+            z = np.load(f)
+            maps[t] = z["score"][list(z["betas"]).index(beta)].astype(np.float64)
+    shape = next(iter(maps.values())).shape
+    maps = {t: maps.get(t, np.zeros(shape)) for t in TASKS_12}
+    if not (out_dir / "atp_cost.npz").exists():  # trace-readout runs have no math-cost map
+        return maps, np.zeros(shape)
     zc = np.load(out_dir / "atp_cost.npz")
     return maps, zc["abs"][list(zc["betas"]).index(beta)].astype(np.float64)
 
@@ -1093,9 +1099,16 @@ def part_verify(args):
     beta = float(args.betas.split(",")[0])
     out_json = out_dir / f"verify_b{beta:g}.json"
     res = json.load(open(out_json)) if out_json.exists() else {"git_hash": get_git_hash(), "beta": beta, "heads": {}}
-    maps, _ = _atp_task_maps(out_dir, beta)
-    atp_top = _top_heads(_atp_general_scores(maps)["mean"], args.pool)
-    ig_top = [tuple(x) for x in json.load(open(out_dir / "head_sets.json"))["sets"][f"gen_ratio_{args.pool // 2}"]] if args.pool // 2 in (4, 8, 16, 32, 64, 128, 256) else []
+    maps, _ = _atp_task_maps(out_dir, beta, args.map_prefix)
+    score = _atp_general_scores(maps)["mean"]
+    if args.pool_strata > 1:
+        # top AtP heads within each depth band, so exact steering (not AtP alone) decides the depth
+        bands = np.array_split(np.arange(score.shape[0]), args.pool_strata)
+        atp_top = [h for b in bands for h in _top_heads(score, args.pool // args.pool_strata, eligible=np.isin(np.arange(score.shape[0]), b)[:, None])]
+    else:
+        atp_top = _top_heads(score, args.pool)
+    ig_sets = json.load(open(out_dir / "head_sets.json"))["sets"] if (out_dir / "head_sets.json").exists() else {}
+    ig_top = [tuple(x) for x in ig_sets.get(f"gen_ratio_{args.pool // 2}", [])]
     pool = list(dict.fromkeys([tuple(h) for h in atp_top] + ig_top))
     tok, model = _load_eager(args.model)
     dims = _model_dims(model)
@@ -1338,6 +1351,7 @@ def main():
     ap.add_argument("--set", default="", help="steer: head-set name from head_sets.json or atp_sets.json (overrides --arm/--k)")
     ap.add_argument("--sets", default="", help="tfsteer: comma-separated head-set names")
     ap.add_argument("--pool", type=int, default=128, help="verify: AtP top-N plus IG top-N/2 candidates")
+    ap.add_argument("--pool-strata", type=int, default=1, help="verify: split the AtP pool evenly across this many depth bands")
     ap.add_argument("--n-verify", type=int, default=6, help="verify: fit items per task / math items")
     ap.add_argument("--map-prefix", default="atp", help="atp_select: per-task map files ({prefix}_{task}.npz): atp or atptr")
     ap.add_argument("--trace-runs", default="", help="atp_trace/tftrace: steer tags whose saved traces serve as readout sequences")
