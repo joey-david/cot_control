@@ -669,7 +669,7 @@ def part_steer(args):
 
     tok, model = _load_eager(args.model)
     dims = _model_dims(model)
-    bs = 4 if "70b" in args.model else (8 if "32b" in args.model else 16)
+    bs = args.bs or (4 if "70b" in args.model else (8 if "32b" in args.model else 16))
     suite_st = build_twelve_task_suite(tok, args.model, n=args.n_steer, seed=args.item_seed, tasks=tasks, source=args.source)
     if args.ctrl_prompt:
         # the length-matched neutral prompt in place of the rule (e.g. the no-hint baseline for hint_resist)
@@ -1329,6 +1329,7 @@ def main():
     ap.add_argument("--item-seed", type=int, default=1, help="steer: free-gen item sample (trace-readout selection uses seed-1 traces, so use another seed for held-out items)")
     ap.add_argument("--n-gsm", type=int, default=48)
     ap.add_argument("--max-tok", type=int, default=2048)
+    ap.add_argument("--bs", type=int, default=0, help="steer: generation batch size (0 = per-model default); eager attention on long AIME prompts needs less")
     ap.add_argument("--k-grid", default="4,8,16,32,64,128,256")
     ap.add_argument("--arm", default="gen_ratio", choices=["natural", "gen_ratio", "gen_gmean", "imp_matched", "random"])
     ap.add_argument("--k", type=int, default=32)
