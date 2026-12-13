@@ -834,9 +834,14 @@ def _trace_items(tok, model_key: str, out_dir: Path, tags: Sequence[str], n_stee
     """The model's own free-gen traces (from saved steer runs) as teacher-forced items:
     prompt ids + first max_trace_tok trace tokens, rule span, and the graded label.
     Loops and unclosed traces are dropped."""
-    suite = build_twelve_task_suite(tok, model_key, n=n_steer, seed=1)
+    suites: Dict[int, Dict[str, List[Dict[str, Any]]]] = {}
     out: Dict[str, List[Dict[str, Any]]] = {t: [] for t in TASKS_12}
     for tag in tags:
+        # pair each trace with the item it was generated from: the run's own item seed
+        seed = json.load(open(out_dir / f"steer_{tag}.json")).get("item_seed", 1)
+        if seed not in suites:
+            suites[seed] = build_twelve_task_suite(tok, model_key, n=n_steer, seed=seed)
+        suite = suites[seed]
         recs: Dict[str, List[Dict[str, Any]]] = {}
         for ln in open(out_dir / f"steer_{tag}_texts.jsonl"):
             r = json.loads(ln)
