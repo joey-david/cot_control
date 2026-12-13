@@ -112,11 +112,14 @@ def _load_olmo3_as_olmo2(path: str, eager: bool):
     for layer, kind in zip(model.model.layers, layer_types):
         if kind != "sliding_attention":
             continue
-        rope = Olmo2RotaryEmbedding(plain, device=next(layer.parameters()).device)
+        rope = Olmo2RotaryEmbedding(plain)
 
         def _pre(_m, args, kwargs, rope=rope):
             hs = args[0] if args else kwargs["hidden_states"]
-            kwargs["position_embeddings"] = rope(hs, kwargs["position_ids"])
+            pid = kwargs["position_ids"]
+            if rope.inv_freq.device != pid.device:  # follow the position ids; accelerate then moves cos/sin to the layer
+                rope.to(pid.device)
+            kwargs["position_embeddings"] = rope(hs[:1, :1, :1].to(pid.device), pid)  # hs only sets dtype and device
             return args, kwargs
         layer.register_forward_pre_hook(_pre, with_kwargs=True)
     return model
@@ -1266,6 +1269,11 @@ def part_atp_select(args):
                 if name == "mean":
                     rnd = _layer_matched_random_mask(heads, {"n_layers": L_n, "n_heads": H_n}, rng)
                     sets[f"{P}_rnd_b{beta:g}_{k}"] = [(int(L), int(h)) for L, h in zip(*np.where(rnd > 0.5))]
+            # the same ranking within the late half, where dense steering works on every model so far
+            late = _top_heads(sc["mean"], k, eligible=(np.arange(L_n) >= L_n // 2)[:, None])
+            sets[f"{P}_late_b{beta:g}_{k}"] = late
+            rnd = _layer_matched_random_mask(late, {"n_layers": L_n, "n_heads": H_n}, rng)
+            sets[f"{P}_lrnd_b{beta:g}_{k}"] = [(int(L), int(h)) for L, h in zip(*np.where(rnd > 0.5))]
         for t, m in maps.items():  # single-task sets: does one task need fewer heads on its own map?
             if np.abs(m).max() > 0:
                 for k in (4, 8, 16):
