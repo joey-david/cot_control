@@ -54,13 +54,13 @@
 
 \arr{} CoT control can be restored via optimal steering of control-specific attention heads, yielding huge gains in controllability with little to no cost to accuracy under optimal selection and steering, across families and scales.
 
-\arr{} Freezing said attention heads before CoT training (via RLVR/distillation) largely preserves controllability. \todo{Assert whether they can be identified solely from a pretrained checkpoint.}
+\arr{} Freezing said attention heads before CoT training (via RLVR/distillation) largely preserves controllability. \todo{Assert whether they can be identified solely from a pretrained checkpoint.} \suggestedflag{suggested: blocked on checkpoints. Jean-Zay can no longer reach Hugging Face (all partitions and the login node time out); the base \texttt{Olmo-3-1125-32B} and the final \texttt{Olmo-3-32B-Think} are in the shared store, the SFT, DPO and RL-step checkpoints are not}
 
 \arr{} Stronger steering degrades performance faster, especially on harder problems.
 
 \arr{} Low CoT controllability is an enaction failure rather than a recognition/understanding one: models that ignore a rule inside \texttt{<think>} follow it in their answer, and steering the rule-reading heads moves it into the trace.
 
-\arr{} Prefilling à la \citet{dolev2026tell} or \citep{vandeventer2026firsttokens} and steering are complementary, with  rules that steering alone cannot reach (persona, line markers) yielding to a self-written opener; opener plus steering reaches $0.85$ mean compliance on Qwen3-32B. \todo{Nuance which tasks come at not cost and which do, and precise why they come with a cost (simply because complying is harmful, e.g. no backtracking, or because the output collapses onto the final answer distribution style and kills reasoning.)} \suggestedflag{suggested, partly answered (\texttt{Qwen3-32B}, GSM8K, 13 runs pooled, within task): among traces that comply, steering changes accuracy by $-0.011$ on average over the 7 tasks, so the lever itself adds almost no cost. Concise-cap compliers score $0.83$ with or without steering: that cost is the rule's. Steering's own cost falls on traces it fails to move (persona violators $0.97\to0.90$, $n{=}120$); format is the one task where steered compliers lose 8 points ($1.00\to0.92$). Hard-set (MATH L5) version pending.}
+\arr{} Prefilling à la \citet{dolev2026tell} or \citep{vandeventer2026firsttokens} and steering are complementary, with  rules that steering alone cannot reach (persona, line markers) yielding to a self-written opener; opener plus steering reaches $0.85$ mean compliance on Qwen3-32B. \todo{Nuance which tasks come at not cost and which do, and precise why they come with a cost (simply because complying is harmful, e.g. no backtracking, or because the output collapses onto the final answer distribution style and kills reasoning.)} \suggestedflag{suggested, partly answered (\texttt{Qwen3-32B}, GSM8K, 13 runs pooled, within task): among traces that comply, steering changes accuracy by $-0.011$ on average over the 7 tasks, so the lever itself adds almost no cost. Concise-cap compliers score $0.83$ with or without steering: that cost is the rule's. Steering's own cost falls on traces it fails to move (persona violators $0.97\to0.90$, $n{=}120$); format is the one task where steered compliers lose 8 points ($1.00\to0.92$). Hard set (MATH L5, \texttt{Magistral-Small}, $N{=}16$, 5k tokens): obeying a structure rule costs accuracy whatever the dose (no backtrack: compliance $0.06\to0.69$, accuracy $0.94\to0.25$ at 32 heads, $\beta{=}4$, and $\to0.38$ at 64 heads, $\beta{=}3$; concise cap $0.50\to0.12$), while covert and surface rules cost little (covert hint $0.12\to0.50$ at accuracy $0.94$).}
 
 \end{abstract}
 
@@ -115,7 +115,7 @@ is due to a "common" gating mechanism. We could maybe isolate it by intersecting
     (d)~Boosting only the 32 fixed control-selective heads in sampled generation lifts formatting compliance from $22\%\to 99\%$ on \texttt{Qwen3-8B}, $0\%\to 53\%$ on \texttt{OLMo-3-7B}, and $6\%\to 100\%$ on \texttt{Qwen3-32B}, whereas importance-matched and general heads fail or lag.
     (e)~On strictly unseen items, ablating the 32 control-selective heads causes $83$--$645\times$ less disruption to held-out math than ablating the raw top-32 heads (held-out necessity per head set and per task: Fig.~\ref{fig:circuit_necessity}).
     (f)~Because control heads are task-typed, an offline semantic judge (\texttt{Qwen2.5-32B-Instruct}) confirms that hiding a forbidden concept without paraphrases still works best with task-specific heads ($88\%$ clean on \texttt{Qwen3}, $59\%$ on \texttt{OLMo-3}).
-    \todo{Replace Olmo 7B with its 32B version, move the Qwen3-32B version to the start, and replace Qwen3-8B with one of the MoE chinese 50B+ models. select the heads with AtP.}
+    \todo{Replace Olmo 7B with its 32B version, move the Qwen3-32B version to the start, and replace Qwen3-8B with one of the MoE chinese 50B+ models. select the heads with AtP.} \suggestedflag{suggested: partly; the AtP version on Qwen3-32B, Magistral-Small and the MoE Qwen3-235B-A22B is Fig.~\ref{fig:gc_models}, OLMo-3-32B-Think is Fig.~\ref{fig:olmo32}; panels (a--c, e, f) here still use the Stage-1 heads}
   }
     \label{fig:circuit_decomp}
 \end{figure}
@@ -123,13 +123,13 @@ is due to a "common" gating mechanism. We could maybe isolate it by intersecting
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.5\linewidth]{figures/fig9_stage1_origin.pdf}
-    \caption{\textbf{Training origin of the 32 self-control heads.} Tracking those exact 32 heads across \texttt{OLMo-3-7B} training shows they stay quiet in normal text throughout ($I_{\mathrm{base}}<1$), jump $7\times$ in control drive after instruction tuning, and drop $2.5\times$ after RLVR. \todo{rerun in more detail and with a better figure on olmo 32B}}
+    \caption{\textbf{Training origin of the 32 self-control heads.} Tracking those exact 32 heads across \texttt{OLMo-3-7B} training shows they stay quiet in normal text throughout ($I_{\mathrm{base}}<1$), jump $7\times$ in control drive after instruction tuning, and drop $2.5\times$ after RLVR. \todo{rerun in more detail and with a better figure on olmo 32B} \suggestedflag{suggested: blocked on the SFT/DPO/RL-step checkpoints (see abstract); AtP heads do steer OLMo-3-32B-Think (Fig.~\ref{fig:olmo32})}}
     \label{fig:circuit_origin}
 \end{figure}
 % <<< END ADDITION <<<
 
 % >>> suggested ADD (Dec 2026): general control heads at 32B and 70B >>>
-\subsection{General control heads at 32B and 70B}
+\subsection{General control heads from 24B to 235B \suggestedflag{suggested title; was ``at 32B and 70B''}}
 
 \begin{table}[H]
 \centering\small
@@ -165,29 +165,47 @@ Approach & method choice & solve via a variable $x$ and an explicit equation & e
     (a,~c)~Head-selection methods on GSM8K ($N{=}24$ per task, 2048 tokens).
     (b,~d)~AtP heads on MATH L5 and AIME ($N{=}16$ per task, 10k-token traces and a forced final answer; AIME at 64 heads uses $N{=}8$).
     Values for every point in Table~\ref{tab:pareto_points}.
-    \todo{(b,~d) have only three head counts: run AtP heads at $k{=}1,2,4,8$ on both MATH L5 and AIME (and $k{=}1,2,4$ on GSM8K so the axes match).}}
+    \todo{(b,~d) have only three head counts: run AtP heads at $k{=}1,2,4,8$ on both MATH L5 and AIME (and $k{=}1,2,4$ on GSM8K so the axes match).} \suggestedflag{suggested: done for GSM8K ($k{=}1,2,4$) and MATH L5 ($k{=}1$--$8$, 10k tokens), now plotted. The AIME runs at $k{=}1,8$ used a 5k-token budget and are left out}}
     \label{fig:gc_methods}
 \end{figure}
 
 \begin{figure}[H]
     \centering
+    \includegraphics[width=\linewidth]{figures/fig24_models.pdf}
+    \caption{\suggestedadd{} \textbf{AtP heads across models, on held-out items} (GSM8K items not used to pick the heads, 2048 tokens, $\beta{=}4$; $N{=}24$ per rule, $N{=}16$ on 235B). Heads are ranked across all tiers. Means over the nine rules run on every model; accuracy over the six of them that require solving the problem. Shaded: 95\% intervals; diamond: 32 layer-matched random heads.
+    (a)~\texttt{Qwen3-32B} held-out runs: pending.
+    (b)~\texttt{Magistral-Small} (24B): compliance $0.36\to0.82$ with 32 heads (random 32: $0.33$); accuracy under the rule $0.94\to0.72$, and it collapses beyond 64 heads.
+    (c)~\texttt{Qwen3-235B-A22B} (MoE, FP8): $0.12\to0.64$ with 64 heads at unchanged accuracy ($0.99\to0.98$); 128 heads reach $0.76$ at $0.82$.
+    (d)~The same points as a trade-off.}
+    \label{fig:gc_models}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig25_rule_agnostic.pdf}
+    \caption{\suggestedadd{} \textbf{Do the heads need to know the rule?} Same protocol as Fig.~\ref{fig:gc_models}. (a)~Compliance when the selected heads attend to the rule sentence or to the whole user message (problem and rule, located from the chat template alone), with heads chosen on all tiers or without the tested rule's tier (leave-one-tier-out). On \texttt{Magistral-Small} each restriction costs little: $0.82$ (rule), $0.82$ (whole message), $0.80$ (unseen tier), $0.74$ (both), from $0.36$; accuracy under the rule is $0.72$, $0.80$, $0.79$, $0.79$. (b)~With the rule replaced by a neutral sentence of the same length, boosting the heads on the whole message leaves accuracy unchanged ($0.90\to0.94$) and produces no rule-like behaviour. Qwen3-32B and 235B bars fill in as their runs finish.}
+    \label{fig:gc_agnostic}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
     \includegraphics[width=\linewidth]{figures/fig16_tier_heads.pdf}
-    \caption{\suggestedadd{} \textbf{Gain by task tier, and how many heads tasks share.} (a,~b)~Compliance gain over no steering per tier (Table~\ref{tab:suite}) vs.\ heads steered (GSM8K, $\beta{=}4$, $N{=}24$). (c)~Share of each task's top-32 AtP heads found in each other task's top 32 (Qwen3-32B; marker add and persona voice had no compliant traces when the maps were built and are left out).}
+    \caption{\suggestedadd{} \textbf{Gain by task tier, and how many heads tasks share.} (a,~b)~Compliance gain over no steering per tier (Table~\ref{tab:suite}) vs.\ heads steered (GSM8K, $\beta{=}4$, $N{=}24$): (a)~\texttt{Qwen3-32B}, (b)~\texttt{Magistral-Small} on held-out items \suggestedflag{suggested: (b) was R1-Distill-Llama-70B}. (c)~Share of each task's top-32 AtP heads found in each other task's top 32 (Qwen3-32B; marker add and persona voice had no compliant traces when the maps were built and are left out).}
     \label{fig:gc_tiers}
 \end{figure}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.78\linewidth]{figures/fig17_dose.pdf}
-    \caption{\suggestedadd{} \textbf{Steering dose} for 32 selected heads on GSM8K (Qwen3-32B $N{=}48$, R1-Distill-Llama-70B $N{=}24$): compliance (10 tasks), accuracy under the rule (7 tasks) and accuracy without a rule.}
+    \caption{\suggestedadd{} \textbf{Steering dose} for 32 selected heads on GSM8K (\texttt{Qwen3-32B} $N{=}48$; \texttt{Magistral-Small} $N{=}24$, held-out items \suggestedflag{suggested: was R1-Distill-Llama-70B}): compliance (10 tasks), accuracy under the rule (7 tasks) and, on Qwen3-32B, accuracy without a rule. Magistral reaches $0.82$ compliance at $\beta{=}4$ and $0.86$ at $\beta{=}6$, where accuracy under the rule falls to $0.37$.}
     \label{fig:gc_dose}
 \end{figure}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\linewidth]{figures/fig23_k_beta_landscape.pdf}
-    \caption{\suggestedadd{} \textbf{The steering landscape over heads steered $k$ and bias $\beta$} (\texttt{Qwen3-32B}, GSM8K, AtP heads). Filled dots: measured (the $k$ sweep at $\beta{=}4$, $N{=}24$; the $\beta$ sweep at $k{=}32$, $N{=}48$); hollow dots: not yet run. Dotted diagonals join settings with the same total bias $k\beta$. Settings with equal $k\beta$ reach similar compliance ($0.58$--$0.63$ at $k\beta{=}32$--$64$; $0.71$--$0.72$ at $256$), but at $k\beta{=}256$ the no-rule accuracy is $0.88$ with $64$ heads at $\beta{=}4$ against $0.56$ with $32$ heads at $\beta{=}8$: spreading the push over more heads costs less.
-    \todo{Fill the grid ($k \in \{1,\dots,128\}$, $\beta \in \{1,2,4,8,16\}$, $N{=}24$, same items) to test whether compliance depends on $k\beta$ alone and collateral damage on $\beta$; then draw iso-compliance and iso-accuracy contours and mark the best setting under an accuracy budget.}}
+    \caption{\suggestedadd{} \textbf{The steering landscape over heads steered $k$ and bias $\beta$} (\texttt{Qwen3-32B}, GSM8K, AtP heads; all 40 cells measured, $N{=}24$ per task, same items). Contours interpolate between cells (dots); dotted diagonals join settings with the same total bias $k\beta$. Star: the most compliant cell whose accuracy under the rule stays within $0.05$ of no steering ($k{=}32$, $\beta{=}16$: compliance $0.74$, accuracy $0.92$). Compliance contours are steeper than the $k\beta$ diagonals: past $\beta{=}4$ more bias adds little (32 heads: $0.73$, $0.73$, $0.74$ at $\beta{=}4,8,16$), while more heads add more up to 32--64 heads. Accuracy under the rule stays within $0.09$ of no steering ($0.95$) except at 64 heads with $\beta{\ge}8$ ($0.71$, $0.60$) and 128 heads with $\beta{\ge}8$ ($0.15$, $0.10$).
+    \todo{Fill the grid ($k \in \{1,\dots,128\}$, $\beta \in \{1,2,4,8,16\}$, $N{=}24$, same items) to test whether compliance depends on $k\beta$ alone and collateral damage on $\beta$; then draw iso-compliance and iso-accuracy contours and mark the best setting under an accuracy budget.} \suggestedflag{suggested: done; no-rule accuracy was not measured on the grid runs, so that panel is dropped}}
     \label{fig:gc_landscape}
 \end{figure}
 
@@ -378,7 +396,7 @@ Can we induce more general metacognition than exists after SFT?}
 \Answer[fig:routing,fig:pareto,fig:regime]{\textbf{Trade-off between control and accuracy, no free lunch} but targeted steering softens the cost dramatically (even sometimes boosting performance).
 
 BUT Intervening only when a rule violation is about to happen (hazard gating, firing on $<4\%$ of tokens) or steering only 32 causal heads beats boosting all late heads on both \texttt{Qwen3} and \texttt{OLMo-3}; on formatting, a moderate push can even raise accuracy by curbing overthinking (as seen in Fig.~\ref{fig:circuit_decomp}d). 
-Still, pushing harder hits a sharp collapse cliff on \texttt{Qwen3-8B}, raw attention boosting fails on \texttt{OLMo-3-32B-Think} (whose control heads look away from the prompt span \todo{understand why and see if there's a fix - more interestingly, are there CoT-specific heads? Is there a modal switch of heads for CoT?}), and adding a training-time preservation penalty mainly works by keeping weights closer to initialization, trading math accuracy for modest control gains. \todo{separate the negative effects of forcing models to follow a constraint from simply restoring capacity for controllability, e.g. via token masking?}}
+Still, pushing harder hits a sharp collapse cliff on \texttt{Qwen3-8B}, raw attention boosting fails on \texttt{OLMo-3-32B-Think} (whose control heads look away from the prompt span \todo{understand why and see if there's a fix - more interestingly, are there CoT-specific heads? Is there a modal switch of heads for CoT?} \suggestedflag{suggested RESULT: fixed with AtP heads. Its control heads sit mid-depth (median layer 16--18 of 64), where late-layer boosting never reached them: 128 AtP heads at $\beta{=}4$ lift compliance $0.28\to0.56$ at unchanged accuracy ($0.70\to0.69$, held-out items), while 128 random heads ($0.25$), the same ranking restricted to the late half ($0.27$) and every late-half head ($0.24$) do nothing. OLMo needs about $4\times$ more heads than Magistral; Fig.~\ref{fig:olmo32}}), and adding a training-time preservation penalty mainly works by keeping weights closer to initialization, trading math accuracy for modest control gains. \todo{separate the negative effects of forcing models to follow a constraint from simply restoring capacity for controllability, e.g. via token masking?}}
 \suggestednote{Figure~\ref{fig:routing} (hazard-gated routing, \texttt{Llama-3.1-8B} only) moved to the small-model appendix.}
 
 
@@ -436,7 +454,7 @@ By contrast, further RLVR on an already-thinking model (\texttt{Qwen3-4B}) using
 
 \todo{remove 8B experiments, use 32B as baseline, scale to 70B, and do an annex/appendix result to show why it doesn't really work below 14? 27?B. On smaller models, basically. In particular, rework the influence outlives mention figure.} \suggestedflag{suggested: 8B-only steering figures moved to Appendix~\ref{app:small}; 32B and 70B are the main models. RLVR-training figures stay (small models by design). Hint figure reworked at 32B: Fig.~\ref{fig:hint32} (influence outlives mention). Still open: the below-14B result}
 
-\todo{test on even bigger models, 100B-1T range?} \suggestedflag{suggested: pilot started. \texttt{Qwen3-235B-A22B-Thinking} (FP8, one 4-GPU node) runs with the same hooks; all late-layer heads (56--93) at $\beta{=}2$, no head selection yet, $N{=}8$: no commas $0.12\to1.00$, concise $0\to0.50$, no backtracking $0.25\to0.38$, language $0\to0$; accuracy unchanged ($\ge0.88$). $\beta{=}4$ and own-first-line runs queued}
+\todo{test on even bigger models, 100B-1T range?} \suggestedflag{suggested: pilot started. \texttt{Qwen3-235B-A22B-Thinking} (FP8, one 4-GPU node) runs with the same hooks; all late-layer heads (56--93) at $\beta{=}2$, no head selection yet, $N{=}8$: no commas $0.12\to1.00$, concise $0\to0.50$, no backtracking $0.25\to0.38$, language $0\to0$; accuracy unchanged ($\ge0.88$). $\beta{=}4$ and own-first-line runs queued. Update: with AtP heads on held-out items ($N{=}16$, 9 rules), 64 heads lift compliance $0.12\to0.64$ at unchanged accuracy (32 random heads: $0.13$); Fig.~\ref{fig:gc_models}c}
 
 \todo{Describe the specificity-varying dataset and tie it to the pareto curves.} \suggestedflag{suggested: Table~\ref{tab:suite}; tiers drive Fig.~\ref{fig:gc_tiers}}
 
@@ -448,7 +466,7 @@ By contrast, further RLVR on an already-thinking model (\texttt{Qwen3-4B}) using
 
 \todo{See if there's genuine capability boost (and if so why) or if it's just measurement noise} \suggestedflag{suggested RESULT: no reasoning gain; steering changes how often traces finish within the token budget. R1-Llama-70B AIME without a rule: closed $0.47\to0.62$, accuracy among closed traces $0.87\to0.90$. Qwen3-32B GSM8K: $0.85$ (3 natural runs) vs.\ $0.91$ (25 selected-head runs, $\beta\leq4$) vs.\ $0.88$ (6 random-head runs)}
 
-\todo{Currently, we're boosting the heads attention only to the rule. What happens if we boost control-specific heads without specificity to the rule?}
+\todo{Currently, we're boosting the heads attention only to the rule. What happens if we boost control-specific heads without specificity to the rule?} \suggestedflag{suggested RESULT: it works nearly as well, and costs nothing when no rule is present (Fig.~\ref{fig:gc_agnostic}). Biasing the heads toward the whole user message, located from the chat template alone, keeps Magistral at $0.82$ (vs.\ $0.82$ on the rule); heads chosen without the rule's tier and aimed at the whole message still reach $0.74$ (from $0.36$). With no rule, the same boost leaves accuracy at $0.94$ (vs.\ $0.90$) on GSM8K and costs $0.05$ on MATH L5. Same picture on OLMo-3-32B-Think with 128 heads. On long MATH L5 prompts the rule is a small share of the message and the whole-message boost needs $\beta{=}6$}
 
 {\small
 \bibliographystyle{plainnat}
@@ -497,6 +515,15 @@ By contrast, further RLVR on an already-thinking model (\texttt{Qwen3-4B}) using
 \label{tab:pareto_points}
 \input{figures/tab_pareto_points.tex}
 \end{table}
+
+\section{\suggestedadd{} OLMo-3-32B-Think}
+\label{app:olmo32}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{figures/heads_olmo3-32b-think.pdf}
+    \caption{\suggestedadd{} \textbf{AtP heads on \texttt{OLMo-3-32B-Think}} (held-out GSM8K items, $N{=}24$, 2048 tokens; means over the 9 rules with unsteered compliance below $0.9$). Left: compliance (solid) and accuracy under the rule (dashed) against heads steered, one line per $\beta$, with controls; right: the same points as a trade-off. 128 heads at $\beta{=}4$: $0.28\to0.56$ at accuracy $0.70\to0.69$; random 128: $0.25$. On fresh items (seed 3) the gain holds ($0.21\to0.54$) but accuracy drops more ($0.72\to0.56$).}
+    \label{fig:olmo32}
+\end{figure}
 
 \section{What the experiments look like in practice}
 \label{app:prompts}
