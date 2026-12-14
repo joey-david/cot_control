@@ -29,7 +29,7 @@ for _p in (str(_ROOT), str(_ROOT / "core"), str(_ROOT / "sections" / "05_univers
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from common import Clock, MODELS, boot_ci, dump, extract_answer, get_git_hash, log, same
+from common import Clock, MODELS, boot_ci, dump, extract_answer, get_git_hash, load_olmo3_as_olmo2, log, same
 from exp_stage1_circuit import (
     _generate_batch_steered,
     _group_by_layer,
@@ -80,7 +80,7 @@ def _load_eager(model_key: str, eager: bool = True):
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
     if json.load(open(f"{path}/config.json"))["model_type"] == "olmo3":
-        model = _load_olmo3_as_olmo2(path, eager)
+        model = load_olmo3_as_olmo2(path, eager)
     else:
         model = AutoModelForCausalLM.from_pretrained(
             path, torch_dtype=torch.bfloat16, device_map="auto",
@@ -89,40 +89,6 @@ def _load_eager(model_key: str, eager: bool = True):
     model.requires_grad_(False)
     return tok, model
 
-
-def _load_olmo3_as_olmo2(path: str, eager: bool):
-    """Olmo-3 is Olmo-2 plus (a) a 4096-token sliding window on 3 of 4 layers and (b) YaRN RoPE on the
-    full-attention layers only, plain RoPE on the sliding ones. Our transformers (4.55) predates Olmo-3,
-    so load the weights into Olmo-2 (YaRN everywhere) and give the sliding layers plain RoPE back.
-    Exact while prompt + trace stay under 4096 tokens, where the window never binds."""
-    from transformers import Olmo2Config, Olmo2ForCausalLM
-    from transformers.models.olmo2.modeling_olmo2 import Olmo2RotaryEmbedding
-    cd = json.load(open(f"{path}/config.json"))
-    layer_types = cd.pop("layer_types")
-    for k in ("model_type", "architectures", "sliding_window", "transformers_version"):
-        cd.pop(k, None)
-    yarn = cd.pop("rope_scaling")
-    cfg = Olmo2Config(**cd)
-    cfg.rope_scaling = yarn  # set after __init__: Olmo-2's validator only knows the old {type, factor} form
-    model = Olmo2ForCausalLM.from_pretrained(
-        path, config=cfg, torch_dtype=torch.bfloat16, device_map="auto",
-        attn_implementation=("eager" if eager else "sdpa"),
-    ).eval()
-    plain = Olmo2Config(**cd)
-    for layer, kind in zip(model.model.layers, layer_types):
-        if kind != "sliding_attention":
-            continue
-        rope = Olmo2RotaryEmbedding(plain)
-
-        def _pre(_m, args, kwargs, rope=rope):
-            hs = args[0] if args else kwargs["hidden_states"]
-            pid = kwargs["position_ids"]
-            if rope.inv_freq.device != pid.device:  # follow the position ids; accelerate then moves cos/sin to the layer
-                rope.to(pid.device)
-            kwargs["position_embeddings"] = rope(hs[:1, :1, :1].to(pid.device), pid)  # hs only sets dtype and device
-            return args, kwargs
-        layer.register_forward_pre_hook(_pre, with_kwargs=True)
-    return model
 
 
 def _capture_z(model, ids: List[int], dims: Dict[str, int]) -> torch.Tensor:
