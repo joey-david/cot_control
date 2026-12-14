@@ -735,17 +735,20 @@ def part_steer(args):
                 it["span_rule"] = (len(tok.encode(pre, add_special_tokens=False)),
                                    len(tok.encode(p[: len(p) - len(post)], add_special_tokens=False)))
 
-    # every finished generation batch is saved; a job stops before a batch it cannot finish within
-    # --budget-min, so the next job of the chain starts it fresh instead of losing it to the wall time
+    # every finished generation batch is saved, and with --seg-tok every segment of --seg-tok new tokens
+    # (record with "used"); a job stops before a segment it cannot finish within --budget-min, so the next
+    # job of the chain continues from the saved text (re-read with the same bias) instead of losing it
     batch_log = out_dir / f"steer_{tag}_batches.jsonl"
-    done = {}
+    done, part = {}, {}
     if batch_log.exists() and args.resume:
         for ln in open(batch_log):
             try:
                 r = json.loads(ln)
             except json.JSONDecodeError:  # last line cut by a kill mid-write
                 continue
-            if r.get("used", args.max_tok) >= args.max_tok or r.get("done"):  # skip partial segment records
+            if "used" in r:  # unfinished batch: keep its latest segment
+                part[(r["key"], r["i"])] = r
+            else:
                 done[(r["key"], r["i"])] = r["texts"]
     batch_min = [0.0]
 
@@ -757,21 +760,34 @@ def part_steer(args):
         return _head_dir_add(model, out_dir / f"hdir_{src}.npz", args.hdir_k, args.hdir_alpha, args.hdir_min_layer, dims)
 
     def gen(key, prompts, spans, beta, seed, max_new=0):
+        total = max_new or args.max_tok
         out = []
         for i in range(0, len(prompts), bs):
             if (key, i) not in done:
-                if clock.used_min() + 1.1 * batch_min[0] > args.budget_min:
-                    log(f"[{args.model} steer {tag}] {clock.used_min():.0f} min used, next batch needs ~{batch_min[0]:.0f}: stopping for the next job")
-                    sys.exit(0)
-                t0 = time.time()
-                with hdir_ctx(key):
-                    done[(key, i)] = _generate_batch_steered(
-                        model, tok, prompts[i : i + bs], spans[i : i + bs], hmap, beta, dims,
-                        max_new_tokens=max_new or args.max_tok, batch_size=bs, do_sample=True, seed=seed + i, min_think=args.min_think,
-                    )
-                batch_min[0] = max(batch_min[0], (time.time() - t0) / 60)
+                p = part.get((key, i), {"texts": [""] * len(prompts[i : i + bs]), "used": 0})
+                txts, used = p["texts"], p["used"]
+                while used < total and not all(tok.eos_token in tx for tx in txts):
+                    if clock.used_min() + 1.1 * batch_min[0] > args.budget_min:
+                        log(f"[{args.model} steer {tag}] {clock.used_min():.0f} min used, next segment needs ~{batch_min[0]:.0f}: stopping for the next job")
+                        sys.exit(0)
+                    n = min(args.seg_tok or total, total - used)
+                    live = [j for j, tx in enumerate(txts) if tok.eos_token not in tx]  # rows still generating
+                    t0 = time.time()
+                    with hdir_ctx(key):
+                        new = _generate_batch_steered(
+                            model, tok, [prompts[i + j] + txts[j] for j in live], [spans[i + j] for j in live], hmap, beta, dims,
+                            max_new_tokens=n, batch_size=bs, do_sample=True, seed=seed + i + used, min_think=max(0, args.min_think - used),
+                        )
+                    for j, tx in zip(live, new):
+                        txts[j] += tx
+                    used += n
+                    batch_min[0] = max(batch_min[0], (time.time() - t0) / 60)
+                    if used < total and not all(tok.eos_token in tx for tx in txts):
+                        with open(batch_log, "a") as f:
+                            f.write(json.dumps({"key": key, "i": i, "texts": txts, "used": used}) + "\n")
+                done[(key, i)] = txts
                 with open(batch_log, "a") as f:
-                    f.write(json.dumps({"key": key, "i": i, "texts": done[(key, i)]}) + "\n")
+                    f.write(json.dumps({"key": key, "i": i, "texts": txts}) + "\n")
             out += done[(key, i)]
         return out
 
@@ -1424,6 +1440,7 @@ def main():
     ap.add_argument("--reuse-base-npz", default="")
     ap.add_argument("--include-gsm", action="store_true")
     ap.add_argument("--ctrl-prompt", action="store_true", help="steer: use each item's neutral control prompt instead of the rule")
+    ap.add_argument("--seg-tok", type=int, default=0, help="steer: generate and save in segments of N new tokens, so a batch can span jobs (0 = whole batch)")
     ap.add_argument("--min-think", type=int, default=0, help="steer: block </think> for the first N new tokens")
     ap.add_argument("--opener", default="", choices=["", "style", "echo", "self", "echo_self"], help="steer: start the trace in the rule's style (OPENERS), by restating the rule, or with the model's own answer-mode first line")
     ap.add_argument("--hdir", default="self", help="steer: head-direction map (hdir_{task}.npz); 'self' = each task's own")
