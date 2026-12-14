@@ -34,14 +34,20 @@ RUNS = {
         "refs": {"random 8": ("rnd8", 8), "random 32": ("rnd32", 32), "random 128": ("rnd128", 128),
                  "late-half AtP 32": ("late32", 32), "late-half AtP 128": ("late128", 128),
                  "whole user message, 16": ("user16", 16), "whole user message, 32": ("user32", 32),
-                 "late half, all heads": ("late2", 640)},
+                 "held-out tier, 32": ("lo32", 32), "late half, all heads": ("late2", 640)},
     },
     "olmo3-32b-think": {
         "nat": "nat2",
         "curves": {2: "b2k{k}", 3: "b3k{k}", 4: "k{k}", 6: "b6k{k}"},
         "refs": {"random 32": ("rnd32", 32), "random 128": ("rnd128", 128), "whole user message, 64": ("user64", 64),
                  "whole user message, 128": ("user128", 128), "late-half AtP 32": ("late32", 32),
-                 "late-half AtP 128": ("late128", 128), "late half, all heads": ("late2", 1280)},
+                 "late-half AtP 128": ("late128", 128), "held-out tier, 128": ("lo128", 128),
+                 "late half, all heads": ("late2", 1280)},
+    },
+    "qwen3-235b-think-fp8": {
+        "nat": "x235n16_nat",
+        "curves": {4: "x235_atptr_mean_b4_{k}_b4"},
+        "refs": {"random 32": ("x235_atptr_rnd_b4_32_b4", 32), "late half, all heads": ("x235n16_late2", 47 * 64)},
     },
 }
 
