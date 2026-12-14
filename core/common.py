@@ -11,9 +11,11 @@ from pathlib import Path
 
 import numpy as np
 
-W = "/lustre/fswork/projects/rech/tff/uul94gf"
-DS = "/lustre/fsmisc/dataset/HuggingFace_Models"
-HFC = f"{W}/fineQComp/.hf_cache/hub"
+# Jean-Zay paths by default; set COT_W / COT_DS / COT_HFC / COT_OLMO to run elsewhere (e.g. upnquick)
+W = os.environ.get("COT_W", "/lustre/fswork/projects/rech/tff/uul94gf")
+DS = os.environ.get("COT_DS", "/lustre/fsmisc/dataset/HuggingFace_Models")
+HFC = os.environ.get("COT_HFC", f"{W}/fineQComp/.hf_cache/hub")
+OLMO = os.environ.get("COT_OLMO", "/lustre/fsn1/projects/rech/tff/uul94gf/hf/models/allenai")  # Olmo-3 post-training checkpoints
 
 MODELS = {
     "qwen3-0.6b": f"{DS}/Qwen/Qwen3-0.6B",
@@ -35,9 +37,15 @@ MODELS = {
     "olmo3-7b-inst": f"{DS}/allenai/Olmo-3-7B-Instruct",
     "olmo3-7b-think": f"{DS}/allenai/Olmo-3-7B-Think",
     # Think-SFT -> Think-DPO -> Think lineage; not in the JZ store, downloaded to our scratch.
-    "olmo3-7b-think-sft": "/lustre/fsn1/projects/rech/tff/uul94gf/hf/models/allenai/Olmo-3-7B-Think-SFT",
-    "olmo3-7b-think-dpo": "/lustre/fsn1/projects/rech/tff/uul94gf/hf/models/allenai/Olmo-3-7B-Think-DPO",
+    "olmo3-7b-think-sft": f"{OLMO}/Olmo-3-7B-Think-SFT",
+    "olmo3-7b-think-dpo": f"{OLMO}/Olmo-3-7B-Think-DPO",
+    "olmo3-32b-base": f"{DS}/allenai/Olmo-3-1125-32B",
+    # 32B post-training lineages from the same base: reasoning distillation (Think) vs plain SFT (Instruct)
+    "olmo3-32b-think-sft": f"{OLMO}/Olmo-3-32B-Think-SFT",
+    "olmo3-32b-think-dpo": f"{OLMO}/Olmo-3-32B-Think-DPO",
     "olmo3-32b-think": f"{DS}/allenai/Olmo-3-32B-Think",
+    "olmo3.1-32b-inst-sft": f"{OLMO}/Olmo-3.1-32B-Instruct-SFT-bf16",  # released in fp32, converted
+    "olmo3.1-32b-inst-dpo": f"{OLMO}/Olmo-3.1-32B-Instruct-DPO-bf16",
     "olmo3.1-32b-inst": f"{DS}/allenai/Olmo-3.1-32B-Instruct",
     "llama3.1-8b": f"{DS}/meta-llama/Llama-3.1-8B-Instruct",
     "llama3.1-8b-base": f"{DS}/meta-llama/Llama-3.1-8B",
@@ -102,7 +110,8 @@ def jl_read(path):
 def is_think_model(model_key):
     return (
         (model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst"))
-        or model_key in ("olmo3-7b-think", "olmo3-7b-think-sft", "olmo3-7b-think-dpo", "olmo3-32b-think", "qwq-32b")
+        or model_key.startswith(("olmo3-7b-think", "olmo3-32b-think"))
+        or model_key == "qwq-32b"
         or model_key.startswith("r1-")
         or model_key in THINK_TEMPLATE
         or model_key == "magistral-small"

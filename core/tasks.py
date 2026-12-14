@@ -31,7 +31,7 @@ from sicc_grading import (
 
 _HERE_T = Path(__file__).resolve().parent
 DATA_DIR = (_HERE_T / "data") if (_HERE_T / "data").exists() else (_HERE_T.parent / "data")
-HFC = "/lustre/fswork/projects/rech/tff/uul94gf/fineQComp/.hf_cache/hub"
+HFC = os.environ.get("COT_HFC", "/lustre/fswork/projects/rech/tff/uul94gf/fineQComp/.hf_cache/hub")
 GSM_DIR = f"{HFC}/datasets--openai--gsm8k/snapshots/740312add88f781978c0658806c59bc2815b9866/main"
 MATH500_PATH = f"{HFC}/datasets--HuggingFaceH4--MATH-500/snapshots/6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be/test.jsonl"
 

@@ -49,6 +49,7 @@ outs = llm.generate(prompts, sp)
 texts = iter(o.outputs[0].text + (tok.eos_token if o.outputs[0].finish_reason == "stop" else "") for o in outs)
 
 out_dir = Path(args.out) / args.model
+out_dir.mkdir(parents=True, exist_ok=True)
 for t, key, ps in calls:
     txts = [next(texts) for _ in ps]
     with open(out_dir / f"steer_{args.tag.format(task=t)}_batches.jsonl", "a") as f:
