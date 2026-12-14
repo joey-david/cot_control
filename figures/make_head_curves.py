@@ -34,7 +34,7 @@ RUNS = {
         "refs": {"random 8": ("rnd8", 8), "random 32": ("rnd32", 32), "random 128": ("rnd128", 128),
                  "late-half AtP 32": ("late32", 32), "late-half AtP 128": ("late128", 128),
                  "whole user message, 16": ("user16", 16), "whole user message, 32": ("user32", 32),
-                 "held-out tier, 32": ("lo32", 32), "late half, all heads": ("late2", 640)},
+                 "held-out tier, 32": ("lo32", 32), "held-out tier + whole user msg, 32": ("lou32", 32), "late half, all heads": ("late2", 640)},
     },
     "olmo3-32b-think": {
         "nat": "nat2",
