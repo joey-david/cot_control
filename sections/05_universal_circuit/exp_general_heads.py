@@ -29,7 +29,7 @@ for _p in (str(_ROOT), str(_ROOT / "core"), str(_ROOT / "sections" / "05_univers
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from common import Clock, MODELS, boot_ci, build_prompt, dump, extract_answer, get_git_hash, log, same
+from common import Clock, MODELS, boot_ci, dump, extract_answer, get_git_hash, log, same
 from exp_stage1_circuit import (
     _generate_batch_steered,
     _group_by_layer,
@@ -727,7 +727,7 @@ def part_steer(args):
         # rule-agnostic boost: bias the whole user message (problem and any instruction), located from the
         # chat template alone, so no knowledge of where (or whether) a rule sits is needed
         sent = "\x00USER\x00"
-        pre, post = build_prompt(tok, sent, args.model, thinking=True).split(sent)
+        pre, post = render_region_prompt(tok, sent, args.model, region="think").split(sent)  # the suite's own renderer
         for items in suite_st.values():
             for it in items:
                 p = it["prompt_rule"]

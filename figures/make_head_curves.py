@@ -38,8 +38,8 @@ RUNS = {
     },
     "olmo3-32b-think": {
         "nat": "nat2",
-        "curves": {2: "b2k{k}", 4: "k{k}"},
-        "refs": {"random 32": ("rnd32", 32), "late-half AtP 32": ("late32", 32),
+        "curves": {2: "b2k{k}", 3: "b3k{k}", 4: "k{k}", 6: "b6k{k}"},
+        "refs": {"random 32": ("rnd32", 32), "whole user message, 64": ("user64", 64), "late-half AtP 32": ("late32", 32),
                  "late-half AtP 128": ("late128", 128), "late half, all heads": ("late2", 1280)},
     },
 }

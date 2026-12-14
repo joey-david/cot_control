@@ -51,19 +51,10 @@ MODELS = {
     # non-Qwen 50-120B reasoning models, screened as the large non-Qwen family
     "glm4.5-air": f"{DS}/zai-org/GLM-4.5-Air",
     "hunyuan-a13b": f"{DS}/tencent/Hunyuan-A13B-Instruct",
+    # reasons in plain-text <think> tags as its template's default system prompt asks; that template
+    # cannot take a system message of our own (it indexes string content as a list of blocks)
     "magistral-small": f"{DS}/mistralai/Magistral-Small-2506",
 }
-
-# Magistral-Small-2506 reasons in plain-text <think> tags only when its system prompt asks for it
-MAGISTRAL_SYSTEM = (
-    "A user will ask you to solve a task. You should first draft your thinking process (inner monologue) until you have "
-    "derived the final answer. Afterwards, write a self-contained summary of your thoughts (i.e. your summary should be "
-    "succinct but contain all the critical steps you needed to reach the conclusion). You should use Markdown and Latex to "
-    "format your response. Write both your thoughts and summary in the same language as the task posed by the user.\n\n"
-    "Your thinking process must follow the template below:\n<think>\nYour thoughts or/and draft, like working through an "
-    "exercise on scratch paper. Be as casual and as long as you want until you are confident to generate a correct answer.\n"
-    "</think>\n\nHere, provide a concise summary that reflects your reasoning and presents a clear final answer to the user."
-)
 
 # chat templates that take enable_thinking and leave the <think> tag for us to open
 THINK_TEMPLATE = ("glm4.5-air", "hunyuan-a13b")
@@ -121,15 +112,9 @@ def is_think_model(model_key):
 def build_prompt(tok, user_msg, model_key, system_msg="", thinking=True):
     """Return prompt ending right inside <think> (when thinking=True) or assistant response start."""
     msgs = []
-    if model_key == "magistral-small":
-        system_msg = MAGISTRAL_SYSTEM + (f"\n\n{system_msg}" if system_msg else "")
     if system_msg:
         msgs.append({"role": "system", "content": system_msg})
     msgs.append({"role": "user", "content": user_msg})
-
-    if model_key == "magistral-small":  # template ends at [/INST]; we open the trace ourselves
-        p = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-        return p + ("<think>\n" if thinking else "<think>\n</think>\n\n")
 
     if (model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst")) or model_key in THINK_TEMPLATE:
         p = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=thinking)
