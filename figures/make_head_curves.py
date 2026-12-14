@@ -100,6 +100,8 @@ def main():
     a1.legend(fontsize=6, ncol=2, loc="center left")
     a2.set_xlabel("compliance")
     a2.set_ylabel("accuracy")
+    a2.set_xlim(0, 1)  # same scale for every model
+    a2.set_ylim(0, 1)
     a2.set_title("Pareto view (numbers: heads steered)", fontsize=9)
     a2.legend(fontsize=6, loc="lower left")
     fig.suptitle(f"{args.model}: span-attention steering of AtP-selected heads, GSM8K held-out items, 2k-token traces")
