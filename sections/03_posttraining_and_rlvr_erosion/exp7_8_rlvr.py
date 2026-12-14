@@ -559,7 +559,8 @@ def run_rl_job(args):
     if args.arm in ("freeze_heads_weights", "head_act_anchor", "head_act_anchor_plus_freeze"):
         assert args.sel_json and os.path.exists(args.sel_json), f"Missing required --sel-json: {args.sel_json}"
         sel_data = json.load(open(args.sel_json))
-        sel_heads = [tuple(x) for x in sel_data["heads"][args.head_set]]
+        # selectivity JSONs keep sets under "heads"; AtP selections (atptr_sets.json) under "sets"
+        sel_heads = [tuple(x) for x in sel_data["sets" if "sets" in sel_data else "heads"][args.head_set]]
         cfg_m = model.config
         n_heads = int(cfg_m.num_attention_heads)
         n_kv = int(getattr(cfg_m, "num_key_value_heads", n_heads))
@@ -712,7 +713,9 @@ def run_rl_job(args):
             th, fin = split_think_and_final(comp, args.model)
             has_close = "</think>" in comp
             ans_ok = bool(same(extract_answer("</think>" + comp if not has_close else comp), ans))
-            ok = ans_ok if args.model.endswith("-inst") else (has_close and ans_ok)
+            # models without a think region (Instruct, Olmo base / RL-Zero prompt) are not asked to close one
+            no_think = args.model.endswith(("-inst", "-base")) or "rlzero" in args.model
+            ok = ans_ok if no_think else (has_close and ans_ok)
             r = 1.0 if ok else (0.2 if (need_think_inst and has_close) else 0.0)
             if ic and fw and has_close:
                 th_ids = tok.encode(th, add_special_tokens=False)
@@ -814,7 +817,7 @@ def main():
         "freeze_heads_weights", "head_act_anchor", "head_act_anchor_plus_freeze",
     ])
     ap.add_argument("--sel-json", default="", help="Selectivity JSON supplying head sets for surgical RLVR arms")
-    ap.add_argument("--head-set", default="selective_ratio_32", choices=["selective_ratio_32", "selective_32", "importance_matched_32", "general_32", "raw_32", "random_32"])
+    ap.add_argument("--head-set", default="selective_ratio_32", help="set name in --sel-json, e.g. selective_ratio_32 or atptr_mean_b4_32")
     ap.add_argument("--dataset-path", default="", help="JSONL path when --dataset jsonl")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--lam", type=float, default=0.3)
