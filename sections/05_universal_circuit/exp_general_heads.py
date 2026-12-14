@@ -1280,7 +1280,7 @@ def part_atp_select(args):
                     sets[f"{P}_task_{t}_b{beta:g}_{k}"] = _top_heads(m, k)
         for tn in TIERS:
             sl = _atp_general_scores(maps, exclude_tier=tn)["mean"]
-            for k in (16, 32):
+            for k in (16, 32, 64, 128):  # held-out-tier transfer at each model's knee
                 sets[f"{P}_loto_{tn}_b{beta:g}_{k}"] = _top_heads(sl, k)
         vfs = sorted(out_dir.glob(f"verify_b{beta:g}.json")) + sorted(out_dir.glob(f"verify_b{beta:g}_s*.json"))
         if vfs:
