@@ -965,12 +965,14 @@ def plot_fig17_dose():
     save_fig(fig, "fig17_dose")
 
 
-# Held-out comparison across models (item seed 2, GSM8K, 2048 tokens; N=24, 235B N=16): AtP heads
-# ranked across the tiers, beta=4. Means use the nine rules run on every model.
+# Comparison across models (GSM8K, 2048 tokens; N=24, 235B N=16): AtP heads ranked across the tiers,
+# beta=4. Magistral and 235B run on held-out items (seed 2); Qwen3-32B on the items its heads were
+# picked from (seed 1). Means use the nine rules run on every model.
 RULES9 = ("format", "marker_add", "language_switch", "concept_suppress", "covert_hint", "persona_voice",
           "concise_cap", "no_backtrack", "hint_resist")
 MODELS3 = {  # model -> (label, colour, unsteered tag, k -> tag, random 32 tag)
-    "qwen3-32b": ("Qwen3-32B", C["blue"], "nat2", {k: f"k{k}" for k in (8, 16, 32, 64, 128)}, "rnd32"),
+    "qwen3-32b": ("Qwen3-32B", C["blue"], "natural", {k: f"atptr_mean_b4_{k}_b4" for k in (1, 2, 4, 8, 16, 32, 64, 128)},
+                  "atptr_rnd_b4_32_b4"),
     "magistral-small": ("Magistral-Small (24B)", C["purple"], "nat2", {k: f"k{k}" for k in (2, 4, 8, 16, 32, 64, 128, 256)}, "rnd32"),
     "qwen3-235b-think-fp8": ("Qwen3-235B-A22B", C["red"], "x235n16_nat",
                              {k: f"x235_atptr_mean_b4_{k}_b4" for k in (8, 32, 64, 128)}, "x235_atptr_rnd_b4_32_b4"),
@@ -995,19 +997,19 @@ def plot_fig24_models():
             ax.set_title(f"{label}\n(runs pending)")
             continue
         rows = [dict(k=0, **nat)] + [dict(k=k, **m) for k, t in ktags.items() if (m := _held_out(model, t))]
-        _k_line(ax, rows, "comply", col, "compliance", none_x=1)
-        _k_line(ax, rows, "acc", C["green"], "accuracy under the rule", ls="--", none_x=1)
+        _k_line(ax, rows, "comply", col, "compliance", none_x=0.5)
+        _k_line(ax, rows, "acc", C["green"], "accuracy under the rule", ls="--", none_x=0.5)
         rnd = _held_out(model, rnd_tag)
         if rnd:
             ax.scatter([32], [rnd["comply"]], marker="D", s=24, color=C["rnd"], edgecolor=C["ink"], lw=0.4, zorder=4, label="32 random heads: compliance")
-        ax.scatter([1], [nat["comply"]], marker="*", s=90, color=C["ink"], zorder=5, label="no steering")
+        ax.scatter([0.5], [nat["comply"]], marker="*", s=90, color=C["ink"], zorder=5, label="no steering")
         ax.set_xscale("log", base=2)
-        ax.set_xlim(0.8, 320)
-        ax.set_xticks([1, 2, 4, 8, 16, 32, 64, 128, 256], ["none", "2", "4", "8", "16", "32", "64", "128", "256"])
+        ax.set_xlim(0.4, 320)
+        ax.set_xticks([0.5, 1, 4, 16, 64, 256], ["none", "1", "4", "16", "64", "256"])
         ax.minorticks_off()
         ax.set_ylim(0, 1.02)
         ax.set_xlabel("Heads steered ($\\beta{=}4$)")
-        ax.set_title(label)
+        ax.set_title(label + (" *" if model == "qwen3-32b" else ""))  # * selection items, not held out
         a2 = axs[3]
         a2.plot([r["comply"] for r in rows], [r["acc"] for r in rows], color=col, marker="o", ms=3.5, lw=1.4, label=label)
         a2.scatter([nat["comply"]], [nat["acc"]], marker="*", s=80, color=col, edgecolor=C["ink"], lw=0.4, zorder=4)
@@ -1027,7 +1029,7 @@ def plot_fig24_models():
 
 
 AGNOSTIC = {  # model -> (label, heads, unsteered, rule span, whole user message, held-out tier, both, no rule, no rule boosted)
-    "qwen3-32b": ("Qwen3-32B", 32, "nat2", "k32", "user32", "lo32", "lou32", "cnat", "cuser32"),
+    "qwen3-32b": ("Qwen3-32B", 32, "natural", "atptr_mean_b4_32_b4", None, None, None, None, None),
     "magistral-small": ("Magistral-Small", 32, "nat2", "k32", "user32", "lo32", "lou32", "cnat", "cuser32"),
     "qwen3-235b-think-fp8": ("Qwen3-235B", 64, "x235n16_nat", "x235_atptr_mean_b4_64_b4", "x235_user64", "x235_lo64", None, None, None),
 }
