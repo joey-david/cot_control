@@ -1077,6 +1077,59 @@ def plot_fig25_rule_agnostic():
     save_fig(fig, "fig25_rule_agnostic")
 
 
+# Post-training lineages of Olmo-3 from one 32B base (unsteered, GSM8K, 24 held-out items per rule,
+# 2048 tokens; run on upnquick except the final Think model). Base checkpoints take the RL-Zero prompt,
+# under which 3 rules (marker_add, no_backtrack, early_exit) build no items, so means use the other 9.
+RULES_BASE = ("format", "language_switch", "concept_suppress", "covert_hint", "persona_voice", "concise_cap",
+              "method_choice", "hint_resist", "ctx_override")
+LINEAGE = {  # line: (colour, [model per stage: base, SFT, DPO, final])
+    "Think (reasoning distillation)": (C["purple"], ["olmo3-32b-base", "olmo3-32b-think-sft", "olmo3-32b-think-dpo", "olmo3-32b-think"]),
+    "Instruct (plain SFT)": (C["blue"], ["olmo3-32b-base", "olmo3.1-32b-inst-sft", "olmo3.1-32b-inst-dpo", "olmo3.1-32b-inst"]),
+}
+
+
+def _lineage_tasks(model):
+    """Per-rule (comply, acc, n) of a checkpoint's unsteered run: nat2 plus its concept_suppress rerun."""
+    tasks = {}
+    for t in ("nat2", "nat2cs"):
+        r = _run(model, t)
+        if r:
+            tasks.update({k: v for k, v in r[0].items() if not np.isnan(v[0])})
+    return tasks
+
+
+def plot_fig26_lineage():
+    """Fig 26: (a) compliance along the two 32B post-training lineages from one base; (b) the 7B base
+    against its RL-Zero-Math run (RLVR straight from the base), per rule."""
+    fig, axs = plt.subplots(1, 2, figsize=(9.4, 2.9), gridspec_kw=dict(width_ratios=[1, 1.5]))
+    ax = axs[0]
+    for line, (col, models) in LINEAGE.items():
+        pts = []
+        for m in models:
+            t = _lineage_tasks(m)
+            pts.append((np.mean([t[r][0] for r in RULES_BASE]), np.mean([t[r][1] for r in RULES_BASE])))
+        x = np.arange(len(pts))
+        ax.plot(x, [p[0] for p in pts], "-o", color=col, ms=4, label=f"{line}: compliance")
+        ax.plot(x, [p[1] for p in pts], "--", color=col, lw=1, alpha=0.6, label=f"{line}: accuracy")
+    ax.set_xticks(range(4), ["Base", "SFT", "DPO", "Final (RL)"])
+    ax.set_ylim(0, 1)
+    ax.set_ylabel("Rate (9 rules)")
+    ax.legend(fontsize=5.6, loc="lower right")
+    ax = axs[1]
+    pair = [("olmo3-7b-base", "7B base", C["grey"]), ("olmo3-7b-rlzero-math", "7B RL-Zero-Math", C["red"])]
+    w = 0.38
+    for j, (m, lab, col) in enumerate(pair):
+        t = _lineage_tasks(m)
+        ax.bar(np.arange(len(RULES_BASE)) + (j - 0.5) * w, [t[r][0] for r in RULES_BASE], width=w * 0.92, color=col, label=lab)
+    ax.set_xticks(range(len(RULES_BASE)), [r.replace("_", "\n") for r in RULES_BASE], fontsize=6)
+    ax.set_ylim(0, 1)
+    ax.set_ylabel("Compliance")
+    ax.legend(fontsize=6.3)
+    tag(axs[0], "a")
+    tag(axs[1], "b", x=-0.08)
+    save_fig(fig, "fig26_lineage")
+
+
 SAFETY = RES / "safety_steer"
 
 

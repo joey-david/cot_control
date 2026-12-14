@@ -123,8 +123,18 @@ is due to a "common" gating mechanism. We could maybe isolate it by intersecting
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.5\linewidth]{figures/fig9_stage1_origin.pdf}
-    \caption{\textbf{Training origin of the 32 self-control heads.} Tracking those exact 32 heads across \texttt{OLMo-3-7B} training shows they stay quiet in normal text throughout ($I_{\mathrm{base}}<1$), jump $7\times$ in control drive after instruction tuning, and drop $2.5\times$ after RLVR. \todo{rerun in more detail and with a better figure on olmo 32B} \suggestedflag{suggested: blocked on the SFT/DPO/RL-step checkpoints (see abstract); AtP heads do steer OLMo-3-32B-Think (Fig.~\ref{fig:olmo32})}}
+    \caption{\textbf{Training origin of the 32 self-control heads.} Tracking those exact 32 heads across \texttt{OLMo-3-7B} training shows they stay quiet in normal text throughout ($I_{\mathrm{base}}<1$), jump $7\times$ in control drive after instruction tuning, and drop $2.5\times$ after RLVR. \todo{rerun in more detail and with a better figure on olmo 32B} \suggestedflag{suggested: blocked on the SFT/DPO/RL-step checkpoints (see abstract); AtP heads do steer OLMo-3-32B-Think (Fig.~\ref{fig:olmo32}). Update: the 32B SFT/DPO checkpoints of both lines now run on a lab host; behaviour along the lineage is Fig.~\ref{fig:lineage}, AtP per checkpoint next}}
     \label{fig:circuit_origin}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig26_lineage.pdf}
+    \caption{\suggestedadd{} \textbf{Where controllability comes from: the two Olmo-3 post-training lines from one base.} Unsteered, GSM8K, 24 held-out items per rule, 2048 tokens; base and RL-Zero checkpoints take the RL-Zero prompt (no chat template), under which three rules build no items, so means use the other nine.
+    (a)~From the same \texttt{Olmo-3-32B} base ($0.42$), plain SFT (Instruct) lifts compliance to $0.76$; distillation from reasoning traces (Think) only to $0.50$. DPO changes neither ($0.75$, $0.47$), nor does the final RL stage ($0.77$, $0.55$). Accuracy stays $0.78$--$0.86$. Think traces are $5$--$8\times$ longer; cut to the Instruct length, Think-SFT still writes commas ($0.17$ vs $0.96$) and never marks its lines ($0.00$ vs $0.71$), while the no-backtracking gap ($0.42$ vs $1.00$) is length alone (mean over 7 rules: $0.58$ vs $0.89$).
+    (b)~RL straight from the 7B base (RL-Zero-Math) lowers compliance ($0.25\to0.15$) while accuracy rises ($0.39\to0.69$); the drops on concept suppression ($0.42\to0$), persona ($0.29\to0$) and hint resistance ($0.42\to0.12$) remain when traces are cut to the base's length.
+    \suggestedflag{tests Joey's hypothesis that plain SFT raises CoT controllability and the drop attributed to ``SFT'' in Olmo-3-Think comes from reasoning distillation; DPO does not raise it here}}
+    \label{fig:lineage}
 \end{figure}
 % <<< END ADDITION <<<
 
