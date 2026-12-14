@@ -36,6 +36,7 @@ MODELS = {
     "olmo3-7b-base": f"{DS}/allenai/Olmo-3-1025-7B",
     "olmo3-7b-inst": f"{DS}/allenai/Olmo-3-7B-Instruct",
     "olmo3-7b-think": f"{DS}/allenai/Olmo-3-7B-Think",
+    "olmo3-7b-rlzero-math": f"{OLMO}/Olmo-3-7B-RL-Zero-Math",  # RLVR on math straight from olmo3-7b-base
     # Think-SFT -> Think-DPO -> Think lineage; not in the JZ store, downloaded to our scratch.
     "olmo3-7b-think-sft": f"{OLMO}/Olmo-3-7B-Think-SFT",
     "olmo3-7b-think-dpo": f"{OLMO}/Olmo-3-7B-Think-DPO",

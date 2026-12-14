@@ -26,11 +26,21 @@ DATA_DIR = (_HERE / "data") if (_HERE / "data").exists() else (_HERE.parent / "d
 # 1. Exact per-family chat-template rendering (think vs answer region)
 # ---------------------------------------------------------------------------
 
+# Olmo-3 base checkpoints ship no chat template; their RL-Zero runs were trained on this one
+# (allenai/Olmo-3-7B-RL-Zero-Math, chat_template.jinja), so a base model and its RL-Zero run see the same
+# prompt. The reasoning is plain text with no think tags: the whole trace counts as the reasoning.
+ZERO_PROMPT = ("Solve the following math problem step by step. The last line of your response should be the answer to the "
+               "problem in form Answer: $Answer (without quotes) where $Answer is the answer to the problem.\n\n"
+               "{msg}\n\nRemember to put your answer on its own line after \"Answer:\"")
+
+
 def render_region_prompt(tok, user_msg: str, model_key: str, region: str = "think", system: str = "") -> str:
     """Render single-turn prompt strictly using the model's native chat template.
     Never passes CoT text through assistant chat messages (which Qwen3/R1 templates strip).
     `system`, if given, becomes a system message before the user turn.
     """
+    if model_key.startswith("olmo3") and (model_key.endswith("-base") or "rlzero" in model_key):
+        return ZERO_PROMPT.format(msg=user_msg)  # no system turn, no think region
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user_msg}]
     from common import THINK_TEMPLATE  # other families whose template takes enable_thinking (GLM-4.5, Hunyuan)
     has_qwen3_think_toggle = (model_key.startswith("qwen3") and not model_key.endswith("-base") and not model_key.endswith("-inst")) or model_key in THINK_TEMPLATE
