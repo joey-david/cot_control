@@ -712,6 +712,10 @@ def part_steer(args):
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, args.adapter).merge_and_unload().eval()
         model.requires_grad_(False)
+        if Path(args.adapter, "head_deltas.pt").exists():  # routed distillation: the heads' own weight changes
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "03_posttraining_and_rlvr_erosion"))
+            from exp9_distill_freeze import fold_head_deltas
+            fold_head_deltas(model, str(Path(args.adapter, "head_deltas.pt")))
     dims = _model_dims(model)
     bs = args.bs or (4 if "70b" in args.model else (8 if "32b" in args.model else 16))
     suite_st = build_twelve_task_suite(tok, args.model, n=args.n_steer, seed=args.item_seed, tasks=tasks, source=args.source)
