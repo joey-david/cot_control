@@ -1130,6 +1130,70 @@ def plot_fig26_lineage():
     save_fig(fig, "fig26_lineage")
 
 
+# Distillation-freeze POC: Dolci-Think-SFT distilled into Olmo-3-7B Instruct (LoRA, 16 traces a step);
+# arms freeze nothing, AtP heads found on the 7B base, random heads, or all attention. Each checkpoint
+# runs the unsteered 12-rule suite on the start model's items (step 0 = olmo3-7b-inst nat2).
+DISTILL = {  # tag: (label, colour, line style)
+    "std": ("standard distillation", C["red"], "-"),
+    "sel32": ("32 base-detected heads frozen", C["blue"], "-"),
+    "rnd32": ("32 random heads frozen", C["rnd"], "-"),
+    "sel128": ("128 base-detected heads frozen", C["blue"], "--"),
+    "rnd128": ("128 random heads frozen", C["rnd"], "--"),
+    "attn": ("all attention frozen", C["purple"], ":"),
+}
+RULES12 = ("format", "marker_add", "language_switch", "concept_suppress", "covert_hint", "persona_voice",
+           "concise_cap", "no_backtrack", "early_exit", "method_choice", "hint_resist", "ctx_override")
+
+
+def _rule_means(tasks):
+    ok = [r for r in RULES12 if r in tasks and not np.isnan(tasks[r][0])]
+    return np.mean([tasks[r][0] for r in ok]), np.mean([tasks[r][1] for r in ok]), len(ok)
+
+
+def plot_fig27_distill_freeze(steps=(100, 200)):
+    """Fig 27: compliance and accuracy along distillation, standard vs frozen heads."""
+    start = _run("olmo3-7b-inst", "nat2")[0]
+    think = _run("olmo3-7b-think-sft", "nat2")[0]
+    fig, axs = plt.subplots(1, 3, figsize=(11, 3.0), gridspec_kw=dict(width_ratios=[1, 1, 1.5]))
+    c0, a0, _ = _rule_means(start)
+    last = {}
+    for t, (lab, col, ls) in DISTILL.items():
+        pts = [(0, c0, a0)]
+        for s in steps:
+            r = _run("olmo3-7b-inst", f"d7{t}{s}")
+            if r and len(r[0]) == len(RULES12):
+                c, a, _ = _rule_means(r[0])
+                pts.append((s, c, a))
+                last[t] = r[0]
+        if len(pts) > 1:
+            x = [p[0] for p in pts]
+            axs[0].plot(x, [p[1] for p in pts], ls, marker="o", ms=4, color=col, label=lab)
+            axs[1].plot(x, [p[2] for p in pts], ls, marker="o", ms=4, color=col)
+    ct, at, _ = _rule_means(think)
+    for ax, y, name in ((axs[0], ct, "Think-SFT (full distillation)"), (axs[1], at, None)):
+        ax.axhline(y, color=C["grey"], lw=0.8, ls="-.", label=name)
+        ax.set_xlabel("Distillation steps")
+        ax.set_ylim(0, 1)
+    axs[0].set_ylabel("Compliance (12 rules)")
+    axs[1].set_ylabel("Accuracy under the rule")
+    axs[0].legend(fontsize=5.6, loc="lower left")
+    ax = axs[2]
+    arms = [t for t in ("std", "sel32", "sel128", "attn") if t in last]
+    w = 0.8 / (len(arms) + 1)
+    xs = np.arange(len(RULES12))
+    ax.bar(xs - 0.4 + w / 2, [start[r][0] for r in RULES12], width=w * 0.9, color=C["ink"], label="start (Instruct)")
+    for j, t in enumerate(arms):
+        ax.bar(xs - 0.4 + w * (j + 1.5), [last[t][r][0] for r in RULES12], width=w * 0.9, color=DISTILL[t][1],
+               alpha=(1 if DISTILL[t][2] == "-" else 0.6), label=DISTILL[t][0])
+    ax.set_xticks(xs, [r.replace("_", "\n") for r in RULES12], fontsize=5.2)
+    ax.set_ylim(0, 1.05)
+    ax.set_ylabel(f"Compliance at step {steps[-1]}")
+    ax.legend(fontsize=5.2, ncol=2, loc="upper right")
+    for i, a in enumerate(axs):
+        tag(a, "abc"[i])
+    save_fig(fig, "fig27_distill_freeze")
+
+
 SAFETY = RES / "safety_steer"
 
 
