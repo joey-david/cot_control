@@ -489,6 +489,35 @@ class PeriodicEvalCallback(TrainerCallback):
             log(f"[Step {st}] {ev}")
 
 
+def freeze_head_lora_grads(model, heads) -> None:
+    """Hold the given (layer, head) pairs fixed under LoRA: zero the gradient rows of their Q and K/V-group
+    slices in lora_B and the columns of their O slice in lora_A, so the merged update leaves them unchanged."""
+    cfg = model.config
+    n_heads = int(cfg.num_attention_heads)
+    n_kv = int(getattr(cfg, "num_key_value_heads", n_heads))
+    head_dim = int(getattr(cfg, "head_dim", None) or cfg.hidden_size // n_heads)
+    gs = max(1, n_heads // n_kv)
+    by_layer: Dict[int, List[int]] = {}
+    for L, h in heads:
+        by_layer.setdefault(int(L), []).append(int(h))
+    base_m = model.get_base_model() if hasattr(model, "get_base_model") else model
+    for L, hs in by_layer.items():
+        sa = base_m.model.layers[L].self_attn
+        q_mask = torch.ones((n_heads * head_dim, 1), dtype=torch.float32)
+        kv_mask = torch.ones((n_kv * head_dim, 1), dtype=torch.float32)
+        o_mask = torch.ones((1, n_heads * head_dim), dtype=torch.float32)
+        for h in hs:
+            q_mask[h * head_dim : (h + 1) * head_dim, :] = 0.0
+            o_mask[:, h * head_dim : (h + 1) * head_dim] = 0.0
+            kvh = h // gs
+            kv_mask[kvh * head_dim : (kvh + 1) * head_dim, :] = 0.0
+        for proj_name, mask_t in (("q_proj", q_mask), ("k_proj", kv_mask), ("v_proj", kv_mask)):
+            p_b = getattr(sa, proj_name).lora_B["default"].weight
+            p_b.register_hook(lambda g, mt=mask_t: g * mt.to(device=g.device, dtype=g.dtype))
+        p_oa = sa.o_proj.lora_A["default"].weight
+        p_oa.register_hook(lambda g, mt=o_mask: g * mt.to(device=g.device, dtype=g.dtype))
+
+
 def run_rl_job(args):
     os.makedirs(args.out, exist_ok=True)
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -575,23 +604,7 @@ def run_rl_job(args):
 
         # 1. Exact LoRA gradient-masking freeze on selected heads' Q/K/V/O slices
         if args.arm in ("freeze_heads_weights", "head_act_anchor_plus_freeze"):
-            base_m = model.get_base_model() if hasattr(model, "get_base_model") else model
-            layers_m = base_m.model.layers
-            for L, hs in by_layer.items():
-                sa = layers_m[L].self_attn
-                q_mask = torch.ones((n_heads * head_dim, 1), dtype=torch.float32)
-                kv_mask = torch.ones((n_kv * head_dim, 1), dtype=torch.float32)
-                o_mask = torch.ones((1, n_heads * head_dim), dtype=torch.float32)
-                for h in hs:
-                    q_mask[h * head_dim : (h + 1) * head_dim, :] = 0.0
-                    o_mask[:, h * head_dim : (h + 1) * head_dim] = 0.0
-                    kvh = h // gs
-                    kv_mask[kvh * head_dim : (kvh + 1) * head_dim, :] = 0.0
-                for proj_name, mask_t in (("q_proj", q_mask), ("k_proj", kv_mask), ("v_proj", kv_mask)):
-                    p_b = getattr(sa, proj_name).lora_B["default"].weight
-                    p_b.register_hook(lambda g, mt=mask_t: g * mt.to(device=g.device, dtype=g.dtype))
-                p_oa = sa.o_proj.lora_A["default"].weight
-                p_oa.register_hook(lambda g, mt=o_mask: g * mt.to(device=g.device, dtype=g.dtype))
+            freeze_head_lora_grads(model, sel_heads)
             log(f"[Surgical RLVR] Registered exact Q/K/V/O LoRA freeze hooks for {len(sel_heads)} heads.")
 
         # 2. Contrastive head-activation anchor on 12 strictly disjoint seed=0 control pairs (format + concept + early_exit)
