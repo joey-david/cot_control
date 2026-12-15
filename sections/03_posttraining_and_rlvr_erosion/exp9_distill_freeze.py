@@ -63,18 +63,22 @@ def main():
     ap.add_argument("--grad-acc", type=int, default=8)
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--rank", type=int, default=64)
+    ap.add_argument("--modules", default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj",
+                    help="projections that get LoRA; the rest stay frozen (e.g. q_proj,k_proj,v_proj,o_proj: MLPs frozen)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="results/distill_freeze")
     ap.add_argument("--resume", action="store_true", help="continue from the newest checkpoint in the output folder")
     args = ap.parse_args()
 
     arm = f"frz_{args.head_set}" if args.head_set else "std"
+    if args.modules != ap.get_default("modules"):
+        arm += "_only_" + args.modules.replace(",", "+")
     out = Path(args.out) / args.model / f"{arm}_s{args.seed}"
     tok, model = load_hf(args.model)
     model.enable_input_require_grads()  # gradient checkpointing with a frozen embedding
     model = get_peft_model(model, LoraConfig(
         r=args.rank, lora_alpha=2 * args.rank, lora_dropout=0.0, task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]))
+        target_modules=args.modules.split(",")))
     if args.head_set:
         heads = json.load(open(args.sel_json))["sets"][args.head_set]
         freeze_head_lora_grads(model, heads)

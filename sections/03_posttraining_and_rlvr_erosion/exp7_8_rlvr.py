@@ -515,6 +515,10 @@ def freeze_head_lora_grads(model, heads) -> None:
             p_b = getattr(sa, proj_name).lora_B["default"].weight
             p_b.register_hook(lambda g, mt=mask_t: g * mt.to(device=g.device, dtype=g.dtype))
         p_oa = sa.o_proj.lora_A["default"].weight
+        # O's update is B @ A: masking A's gradient alone leaves its random init in the frozen columns, so B
+        # would still change them. Zero those columns too, so B @ A stays zero there.
+        with torch.no_grad():
+            p_oa.mul_(o_mask.to(device=p_oa.device, dtype=p_oa.dtype))
         p_oa.register_hook(lambda g, mt=o_mask: g * mt.to(device=g.device, dtype=g.dtype))
 
 
