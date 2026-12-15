@@ -672,6 +672,10 @@ def part_steer(args):
         beta_mag = args.beta
 
     tok, model = _load_eager(args.model)
+    if args.adapter:  # an RLVR LoRA adapter on top of the checkpoint, merged into its weights
+        from peft import PeftModel
+        model = PeftModel.from_pretrained(model, args.adapter).merge_and_unload().eval()
+        model.requires_grad_(False)
     dims = _model_dims(model)
     bs = args.bs or (4 if "70b" in args.model else (8 if "32b" in args.model else 16))
     suite_st = build_twelve_task_suite(tok, args.model, n=args.n_steer, seed=args.item_seed, tasks=tasks, source=args.source)
@@ -1406,6 +1410,7 @@ def main():
     ap.add_argument("--reuse-base-npz", default="")
     ap.add_argument("--include-gsm", action="store_true")
     ap.add_argument("--ctrl-prompt", action="store_true", help="steer: use each item's neutral control prompt instead of the rule")
+    ap.add_argument("--adapter", default="", help="steer: LoRA adapter folder to merge into --model before generating")
     ap.add_argument("--seg-tok", type=int, default=0, help="steer: generate and save in segments of N new tokens, so a batch can span jobs (0 = whole batch)")
     ap.add_argument("--min-think", type=int, default=0, help="steer: block </think> for the first N new tokens")
     ap.add_argument("--opener", default="", choices=["", "style", "echo", "self", "echo_self"], help="steer: start the trace in the rule's style (OPENERS), by restating the rule, or with the model's own answer-mode first line")
