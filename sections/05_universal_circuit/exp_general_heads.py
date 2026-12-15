@@ -747,6 +747,7 @@ def part_steer(args):
                         new = _generate_batch_steered(
                             model, tok, [prompts[i + j] + txts[j] for j in live], [spans[i + j] for j in live], hmap, beta, dims,
                             max_new_tokens=n, batch_size=bs, do_sample=True, seed=seed + i + used, min_think=max(0, args.min_think - used),
+                            prefill_chunk=args.prefill_chunk,
                         )
                     for j, tx in zip(live, new):
                         txts[j] += tx
@@ -1411,6 +1412,7 @@ def main():
     ap.add_argument("--include-gsm", action="store_true")
     ap.add_argument("--ctrl-prompt", action="store_true", help="steer: use each item's neutral control prompt instead of the rule")
     ap.add_argument("--adapter", default="", help="steer: LoRA adapter folder to merge into --model before generating")
+    ap.add_argument("--prefill-chunk", type=int, default=256, help="steer: read prompts (and resumed text) this many tokens at a time (0 = at once); same output, less memory")
     ap.add_argument("--seg-tok", type=int, default=0, help="steer: generate and save in segments of N new tokens, so a batch can span jobs (0 = whole batch)")
     ap.add_argument("--min-think", type=int, default=0, help="steer: block </think> for the first N new tokens")
     ap.add_argument("--opener", default="", choices=["", "style", "echo", "self", "echo_self"], help="steer: start the trace in the rule's style (OPENERS), by restating the rule, or with the model's own answer-mode first line")

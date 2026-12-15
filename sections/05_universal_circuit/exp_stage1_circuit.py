@@ -356,6 +356,21 @@ def _h_mid_steer_hook(u_vec: torch.Tensor, alpha: float):
 
 
 @torch.no_grad()
+@torch.no_grad()
+def _prefill_chunked(model, ids: torch.Tensor, am: torch.Tensor, chunk: int) -> DynamicCache:
+    """Cache for all but the last prompt token, read `chunk` tokens at a time (hooks fire per chunk);
+    generate() then reads the last token itself and samples as usual. Positions skip left padding,
+    as generate() computes them."""
+    cache = DynamicCache()
+    pos = (am.long().cumsum(-1) - 1).clamp(min=0)
+    n = ids.shape[1] - 1
+    for a in range(0, n, chunk):
+        b = min(a + chunk, n)
+        model(input_ids=ids[:, a:b], attention_mask=am[:, :b], position_ids=pos[:, a:b],
+              cache_position=torch.arange(a, b, device=ids.device), past_key_values=cache, use_cache=True)
+    return cache
+
+
 def _generate_batch_steered(
     model,
     tok,
@@ -371,9 +386,12 @@ def _generate_batch_steered(
     do_sample: bool = True,
     seed: int = 42,
     min_think: int = 0,
+    prefill_chunk: int = 0,
 ) -> List[str]:
     """Generate completions with head-specific span attention bias + optional h_mid steering.
-    min_think > 0 blocks </think> for the first min_think new tokens."""
+    min_think > 0 blocks </think> for the first min_think new tokens. prefill_chunk > 0 reads long prompts
+    into the cache that many tokens at a time: the per-head bias mask is batch x heads x query x key, so a
+    5k-token prompt read at once needs tens of GB."""
     tok.padding_side = "left"
     torch.manual_seed(seed)
     outs: List[str] = []
@@ -406,6 +424,8 @@ def _generate_batch_steered(
                 gen_kw.update(do_sample=True, temperature=0.6, top_p=0.95)
             else:
                 gen_kw.update(do_sample=False)
+            if prefill_chunk and enc["input_ids"].shape[1] > prefill_chunk + 1:
+                gen_kw["past_key_values"] = _prefill_chunked(model, enc["input_ids"], am_in, prefill_chunk)
             g = model.generate(**enc, **gen_kw)
         finally:
             for h in hdls:
