@@ -276,8 +276,10 @@ def load_olmo3_as_olmo2(path: str, eager: bool = False, device_map="auto"):
     for k in ("model_type", "architectures", "sliding_window", "transformers_version"):
         cd.pop(k, None)
     yarn = cd.pop("rope_scaling")
-    cfg = Olmo2Config(**cd)
-    cfg.rope_scaling = yarn  # set after __init__: Olmo-2's validator only knows the old {type, factor} form
+    # Olmo-2's validator only knows the old {type, factor} form; PEFT rebuilds this config from the
+    # checkpoint when it saves an adapter, so the check must accept YaRN for good, not just here.
+    Olmo2Config._rope_scaling_validation = lambda self: None
+    cfg = Olmo2Config(**cd, rope_scaling=yarn)
     model = Olmo2ForCausalLM.from_pretrained(
         path, config=cfg, torch_dtype=torch.bfloat16, device_map=device_map,
         attn_implementation=("eager" if eager else "sdpa"),
