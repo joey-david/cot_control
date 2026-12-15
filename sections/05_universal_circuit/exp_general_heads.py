@@ -91,6 +91,40 @@ def _load_eager(model_key: str, eager: bool = True):
 
 
 
+@torch.no_grad()
+def _graft_heads(model, donor: str, heads: List[List[int]]):
+    """Overwrite each head's Q rows, O columns and its K/V group rows (and their QK-norm weights) with the
+    donor's: the same slices the RLVR freeze arm holds fixed. Reads only those tensors from the donor."""
+    from safetensors import safe_open
+    wmap = json.load(open(f"{donor}/model.safetensors.index.json"))["weight_map"]
+    cfg = model.config
+    hd = getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
+    gs = cfg.num_attention_heads // cfg.num_key_value_heads
+    by_layer: Dict[int, List[int]] = {}
+    for L, h in heads:
+        by_layer.setdefault(int(L), []).append(int(h))
+
+    def donor_t(name):
+        with safe_open(f"{donor}/{wmap[name]}", framework="pt") as f:
+            return f.get_tensor(name)
+
+    for L, hs in by_layer.items():
+        sa = _layers(model)[L].self_attn
+        rows_q = torch.cat([torch.arange(h * hd, (h + 1) * hd) for h in hs])
+        rows_kv = torch.cat([torch.arange(g * hd, (g + 1) * hd) for g in sorted({h // gs for h in hs})])
+        for mod, rows, col in (("q_proj", rows_q, False), ("k_proj", rows_kv, False), ("v_proj", rows_kv, False),
+                               ("o_proj", rows_q, True), ("q_norm", rows_q, False), ("k_norm", rows_kv, False)):
+            if not hasattr(sa, mod):  # no QK-norm in this architecture
+                continue
+            w = getattr(sa, mod).weight
+            d = donor_t(f"model.layers.{L}.self_attn.{mod}.weight").to(w.device, w.dtype)
+            if col:
+                w[:, rows] = d[:, rows]
+            else:
+                w[rows] = d[rows]
+    log(f"grafted {len(heads)} heads in {len(by_layer)} layers from {donor}")
+
+
 def _capture_z(model, ids: List[int], dims: Dict[str, int]) -> torch.Tensor:
     """Capture last-token pre-o_proj head outputs [L, H, D] on CPU (multi-GPU safe)."""
     n_layers, n_heads, head_dim = dims["n_layers"], dims["n_heads"], dims["head_dim"]
@@ -672,6 +706,8 @@ def part_steer(args):
         beta_mag = args.beta
 
     tok, model = _load_eager(args.model)
+    if args.graft_from:  # the selected heads' weights come from a sibling checkpoint (same base)
+        _graft_heads(model, MODELS[args.graft_from], json.load(open(args.graft_sel))["sets"][args.graft_set])
     if args.adapter:  # an RLVR LoRA adapter on top of the checkpoint, merged into its weights
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, args.adapter).merge_and_unload().eval()
@@ -1411,6 +1447,9 @@ def main():
     ap.add_argument("--reuse-base-npz", default="")
     ap.add_argument("--include-gsm", action="store_true")
     ap.add_argument("--ctrl-prompt", action="store_true", help="steer: use each item's neutral control prompt instead of the rule")
+    ap.add_argument("--graft-from", default="", help="steer: model key whose weights replace the --graft-set heads of --model")
+    ap.add_argument("--graft-sel", default="", help="steer: sets JSON (atptr_sets.json) holding --graft-set")
+    ap.add_argument("--graft-set", default="", help="steer: head set to graft, e.g. atptr_mean_b4_32")
     ap.add_argument("--adapter", default="", help="steer: LoRA adapter folder to merge into --model before generating")
     ap.add_argument("--prefill-chunk", type=int, default=256, help="steer: read prompts (and resumed text) this many tokens at a time (0 = at once); same output, less memory")
     ap.add_argument("--seg-tok", type=int, default=0, help="steer: generate and save in segments of N new tokens, so a batch can span jobs (0 = whole batch)")
